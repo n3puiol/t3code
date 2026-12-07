@@ -4540,6 +4540,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getArchivedShellSnapshot: "orchestration.getArchivedShellSnapshot",
   getThreadFamily: "orchestration.getThreadFamily",
   getThreadTitles: "orchestration.getThreadTitles",
+  getThreadFamilyLinks: "orchestration.getThreadFamilyLinks",
   getThreadLinkMetadata: "orchestration.getThreadLinkMetadata",
   getWorktreeThreadIds: "orchestration.getWorktreeThreadIds",
   getOlderSettledThreads: "orchestration.getOlderSettledThreads",
@@ -4752,6 +4753,61 @@ export const OrchestrationV2GetThreadTitlesInput = Schema.Struct({
 
 /** Titles of the requested threads that exist, archived ones included. Deleted and unknown ids are absent. */
 export const OrchestrationV2ThreadTitles = Schema.Record(ThreadId, Schema.String);
+
+export const OrchestrationV2GetThreadFamilyLinksInput = Schema.Struct({
+  threadId: ThreadId,
+});
+export type OrchestrationV2GetThreadFamilyLinksInput =
+  typeof OrchestrationV2GetThreadFamilyLinksInput.Type;
+
+/** A family subagent with no child thread here: provider-native, or a task run in a linked environment. */
+export const OrchestrationV2ThreadFamilyLinkSubagent = Schema.Struct({
+  id: NodeId,
+  threadId: ThreadId,
+  parentNodeId: NodeId,
+  origin: OrchestrationV2Subagent.fields.origin,
+  driver: ProviderDriverKind,
+  title: Schema.NullOr(Schema.String),
+  model: Schema.NullOr(Schema.String),
+  status: OrchestrationV2Subagent.fields.status,
+  remoteChild: Schema.optional(
+    Schema.Struct({
+      environmentId: EnvironmentId,
+      threadId: ThreadId,
+      label: Schema.String,
+      title: Schema.optional(Schema.String),
+    }),
+  ),
+  workflow: Schema.optional(Schema.Literal(true)),
+  startedAt: Schema.NullOr(Schema.DateTimeUtc),
+  completedAt: Schema.NullOr(Schema.DateTimeUtc),
+});
+export type OrchestrationV2ThreadFamilyLinkSubagent =
+  typeof OrchestrationV2ThreadFamilyLinkSubagent.Type;
+
+export const OrchestrationV2ThreadFamilyLinkTransfer = Schema.Struct({
+  id: ContextTransferId,
+  type: OrchestrationV2ContextTransferType,
+  sourceThreadId: ThreadId,
+  targetThreadId: ThreadId,
+  status: OrchestrationV2ContextTransfer.fields.status,
+  createdAt: Schema.DateTimeUtc,
+});
+export type OrchestrationV2ThreadFamilyLinkTransfer =
+  typeof OrchestrationV2ThreadFamilyLinkTransfer.Type;
+
+/**
+ * What `getThreadFamily`'s shells cannot show about a family, newest first: subagents without a
+ * child thread here, and context transfers touching an active member other than forks and
+ * subagent spawns, which lineage already names. `truncated` when either list hit its cap.
+ */
+export const OrchestrationV2ThreadFamilyLinks = Schema.Struct({
+  rootThreadId: Schema.NullOr(ThreadId),
+  subagents: Schema.Array(OrchestrationV2ThreadFamilyLinkSubagent),
+  transfers: Schema.Array(OrchestrationV2ThreadFamilyLinkTransfer),
+  truncated: Schema.Boolean,
+});
+export type OrchestrationV2ThreadFamilyLinks = typeof OrchestrationV2ThreadFamilyLinks.Type;
 
 export const OrchestrationV2ThreadLinkMetadata = Schema.Struct({
   title: Schema.String,
@@ -5351,6 +5407,10 @@ export const OrchestrationV2RpcSchemas = {
   getThreadTitles: {
     input: OrchestrationV2GetThreadTitlesInput,
     output: OrchestrationV2ThreadTitles,
+  },
+  getThreadFamilyLinks: {
+    input: OrchestrationV2GetThreadFamilyLinksInput,
+    output: OrchestrationV2ThreadFamilyLinks,
   },
   getThreadLinkMetadata: {
     input: OrchestrationV2GetThreadTitlesInput,

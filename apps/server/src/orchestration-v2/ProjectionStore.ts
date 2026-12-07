@@ -15,6 +15,9 @@ import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2M
 import { truncatedCommandNotificationPrefix } from "@t3tools/shared/toolActivity";
 import type {
   OrchestrationV2ThreadLinkMetadata,
+  OrchestrationV2ThreadFamilyLinks,
+  OrchestrationV2ThreadFamilyLinkSubagent,
+  OrchestrationV2ThreadFamilyLinkTransfer,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
   OrchestrationV2ThreadHistoryPage,
@@ -823,6 +826,9 @@ export interface ProjectionStoreV2Shape {
   readonly getThreadTitles: (
     threadIds: ReadonlyArray<ThreadId>,
   ) => Effect.Effect<Record<ThreadId, string>, ProjectionStoreV2Error>;
+  readonly getThreadFamilyLinks: (
+    threadId: ThreadId,
+  ) => Effect.Effect<OrchestrationV2ThreadFamilyLinks, ProjectionStoreV2Error>;
   readonly getThreadWorktreePaths: (options?: {
     readonly includeArchived?: boolean;
   }) => Effect.Effect<
@@ -1708,6 +1714,9 @@ function nullableStringField(payload: Record<string, unknown>, field: string): s
 function booleanInt(value: boolean): 0 | 1 {
   return value ? 1 : 0;
 }
+
+/** Per list, so a family's links stay within the wire budget. */
+const THREAD_FAMILY_LINKS_LIMIT = 300;
 
 const decodeRows =
   <A, E>(decode: (json: string) => Effect.Effect<A, E>, threadId: ThreadId) =>
@@ -12048,6 +12057,95 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       return Object.fromEntries(rows.map((row) => [row.thread_id, row.title]));
     }, Effect.mapError(shellSnapshotReadError));
 
+    const getThreadFamilyLinks = Effect.fn("ProjectionStore.getThreadFamilyLinks")(function* (
+      threadId: ThreadId,
+    ) {
+      // Like the family read, a deleted thread still names its root.
+      const roots = yield* sql<{ readonly root_thread_id: string | null }>`
+        SELECT CASE WHEN json_valid(payload_json)
+          THEN json_extract(payload_json, '$.lineage.rootThreadId') END AS root_thread_id
+        FROM orchestration_v2_projection_threads
+        WHERE thread_id = ${threadId}
+      `;
+      const root = roots[0]?.root_thread_id ?? null;
+      if (root === null) {
+        return { rootThreadId: null, subagents: [], transfers: [], truncated: false };
+      }
+      // The same expression as orchestration_v2_projection_threads_root_thread_idx.
+      const familyIds = sql`
+        SELECT thread_id FROM orchestration_v2_projection_threads
+        WHERE CASE WHEN json_valid(payload_json)
+            THEN json_extract(payload_json, '$.lineage.rootThreadId') END = ${root}
+          AND deleted_at IS NULL
+          AND archived_at IS NULL
+      `;
+      const [subagentRows, transferRows] = yield* Effect.all([
+        sql<PayloadRow>`
+          SELECT payload_json FROM orchestration_v2_projection_subagents
+          WHERE thread_id IN (${familyIds}) AND child_thread_id IS NULL
+          ORDER BY COALESCE(started_at, updated_at) DESC, subagent_id DESC
+          LIMIT ${THREAD_FAMILY_LINKS_LIMIT + 1}
+        `,
+        sql<PayloadRow>`
+          SELECT payload_json FROM orchestration_v2_projection_context_transfers
+          WHERE (source_thread_id IN (${familyIds}) OR target_thread_id IN (${familyIds}))
+            AND type NOT IN ('fork', 'subagent_spawn')
+            AND source_thread_id != target_thread_id
+          ORDER BY rowid DESC
+          LIMIT ${THREAD_FAMILY_LINKS_LIMIT + 1}
+        `,
+      ]);
+      const [subagents, transfers] = yield* Effect.all([
+        decodeRows(
+          decodeSubagentPayload,
+          threadId,
+        )(subagentRows.slice(0, THREAD_FAMILY_LINKS_LIMIT)),
+        decodeRows(
+          decodeContextTransferPayload,
+          threadId,
+        )(transferRows.slice(0, THREAD_FAMILY_LINKS_LIMIT)),
+      ]);
+      return {
+        rootThreadId: ThreadId.make(root),
+        subagents: subagents.map((subagent): OrchestrationV2ThreadFamilyLinkSubagent => ({
+          id: subagent.id,
+          threadId: subagent.threadId,
+          parentNodeId: subagent.parentNodeId,
+          origin: subagent.origin,
+          driver: subagent.driver,
+          title: subagent.title,
+          model: subagent.executedModel ?? subagent.model,
+          status: subagent.status,
+          ...(subagent.remoteChild === undefined
+            ? {}
+            : {
+                remoteChild: {
+                  environmentId: subagent.remoteChild.environmentId,
+                  threadId: subagent.remoteChild.threadId,
+                  label: subagent.remoteChild.label,
+                  ...(subagent.remoteChild.title === undefined
+                    ? {}
+                    : { title: subagent.remoteChild.title }),
+                },
+              }),
+          ...(subagent.workflow === undefined ? {} : { workflow: true as const }),
+          startedAt: subagent.startedAt,
+          completedAt: subagent.completedAt,
+        })),
+        transfers: transfers.map((transfer): OrchestrationV2ThreadFamilyLinkTransfer => ({
+          id: transfer.id,
+          type: transfer.type,
+          sourceThreadId: transfer.sourceThreadId,
+          targetThreadId: transfer.targetThreadId,
+          status: transfer.status,
+          createdAt: transfer.createdAt,
+        })),
+        truncated:
+          subagentRows.length > THREAD_FAMILY_LINKS_LIMIT ||
+          transferRows.length > THREAD_FAMILY_LINKS_LIMIT,
+      };
+    }, Effect.mapError(shellSnapshotReadError));
+
     const findGuestShareThreadId = Effect.fn("ProjectionStore.findGuestShareThreadId")(function* (
       shareId: GuestShareId,
     ) {
@@ -12221,6 +12319,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getSettlementCandidates: readOnReader(getSettlementCandidates),
       getThreadsWithPullRequests: readOnReader(getThreadsWithPullRequests),
       getThreadTitles: readOnReader(getThreadTitles),
+      getThreadFamilyLinks: readOnReader(getThreadFamilyLinks),
       getThreadLinkMetadata: readOnReader(getThreadLinkMetadata),
       getThreadWorktreePaths: readOnReader(getThreadWorktreePaths),
       getOpenRemoteDelegatedTasks: getOpenRemoteDelegatedTasks.pipe(NodeSqliteClient.readOnly),

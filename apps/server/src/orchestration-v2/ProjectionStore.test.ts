@@ -2054,6 +2054,183 @@ const threadWorktreePathsIncludeArchivedOnRequest = Effect.gen(function* () {
   );
 });
 
+const threadFamilyLinksReadOnlyWhatShellsCannotShow = Effect.gen(function* () {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  const now = yield* DateTime.now;
+  const rootId = ThreadId.make("thread:links:root");
+  const createThread = (
+    id: string,
+    input: { parentThreadId: ThreadId | null; rootThreadId: string; archived?: boolean },
+  ) => {
+    const threadId = ThreadId.make(id);
+    return store.apply({
+      id: EventId.make(`event:${id}:created`),
+      type: "thread.created",
+      threadId,
+      occurredAt: now,
+      payload: {
+        createdBy: "user" as const,
+        creationSource: "web" as const,
+        id: threadId,
+        projectId: ProjectId.make("project:links"),
+        title: id,
+        providerInstanceId,
+        modelSelection,
+        runtimeMode: "full-access" as const,
+        interactionMode: "default" as const,
+        branch: null,
+        worktreePath: null,
+        activeProviderThreadId: null,
+        lineage: {
+          parentThreadId: input.parentThreadId,
+          relationshipToParent: input.parentThreadId === null ? null : ("subagent" as const),
+          rootThreadId: ThreadId.make(input.rootThreadId),
+        },
+        forkedFrom: null,
+        createdAt: now,
+        updatedAt: now,
+        archivedAt: input.archived === true ? now : null,
+        settledOverride: null,
+        settledAt: null,
+        lastVisitedAt: null,
+        deletedAt: null,
+      },
+    });
+  };
+  const addSubagent = (
+    id: string,
+    input: {
+      threadId: ThreadId;
+      childThreadId?: ThreadId;
+      remote?: boolean;
+      origin?: "provider_native" | "app_owned";
+    },
+  ) =>
+    store.apply({
+      id: EventId.make(`event:${id}:subagent`),
+      type: "subagent.updated",
+      threadId: input.threadId,
+      nodeId: NodeId.make(id),
+      driver,
+      providerInstanceId,
+      occurredAt: now,
+      payload: {
+        id: NodeId.make(id),
+        threadId: input.threadId,
+        runId: null,
+        parentNodeId: NodeId.make(`${id}:parent`),
+        origin: input.origin ?? "provider_native",
+        createdBy: "agent",
+        driver,
+        providerInstanceId,
+        providerThreadId: null,
+        childThreadId: input.childThreadId ?? null,
+        ...(input.remote === true
+          ? {
+              remoteChild: {
+                environmentId: EnvironmentId.make("environment:links:vps"),
+                threadId: ThreadId.make("thread:links:there"),
+                label: "vps",
+                runId: RunId.make("run:links:there"),
+              },
+            }
+          : {}),
+        nativeTaskRef: null,
+        prompt: "Do the work",
+        title: id,
+        model: "gpt-5.4",
+        status: "running",
+        result: null,
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+      },
+    });
+  const addTransfer = (
+    id: string,
+    type: "merge_back" | "subagent_spawn" | "provider_handoff",
+    sourceThreadId: ThreadId,
+    targetThreadId: ThreadId,
+  ) =>
+    store.apply({
+      id: EventId.make(`event:${id}:transfer`),
+      type: "context-transfer.created",
+      threadId: targetThreadId,
+      occurredAt: now,
+      payload: {
+        id: ContextTransferId.make(id),
+        type,
+        sourceThreadId,
+        targetThreadId,
+        sourcePoint: { threadId: sourceThreadId },
+        basePoint: null,
+        sourceProviderInstanceId: providerInstanceId,
+        targetProviderInstanceId: providerInstanceId,
+        targetRunId: null,
+        status: "consumed",
+        resolution: null,
+        createdBy: "user",
+        error: null,
+        createdAt: now,
+        updatedAt: now,
+        consumedAt: now,
+      },
+    });
+
+  yield* createThread("thread:links:root", { parentThreadId: null, rootThreadId: rootId });
+  const childId = ThreadId.make("thread:links:child");
+  yield* createThread(childId, { parentThreadId: rootId, rootThreadId: rootId });
+  const archivedId = ThreadId.make("thread:links:archived");
+  yield* createThread(archivedId, { parentThreadId: rootId, rootThreadId: rootId, archived: true });
+  const otherId = ThreadId.make("thread:links:other");
+  yield* createThread(otherId, { parentThreadId: null, rootThreadId: otherId });
+
+  yield* addSubagent("subagent:links:inline", { threadId: childId });
+  yield* addSubagent("subagent:links:remote", {
+    threadId: rootId,
+    origin: "app_owned",
+    remote: true,
+  });
+  // Lineage already names a child thread; archived and unrelated threads are not the family.
+  yield* addSubagent("subagent:links:has-child", {
+    threadId: rootId,
+    origin: "app_owned",
+    childThreadId: childId,
+  });
+  yield* addSubagent("subagent:links:archived", { threadId: archivedId });
+  yield* addSubagent("subagent:links:other", { threadId: otherId });
+  yield* addTransfer("transfer:links:merge", "merge_back", childId, rootId);
+  yield* addTransfer("transfer:links:spawn", "subagent_spawn", rootId, childId);
+  yield* addTransfer("transfer:links:other", "provider_handoff", otherId, otherId);
+
+  const links = yield* store.getThreadFamilyLinks(childId);
+  assert.equal(links.rootThreadId, rootId);
+  assert.equal(links.truncated, false);
+  assert.deepEqual(links.subagents.map((subagent) => subagent.id).toSorted(), [
+    NodeId.make("subagent:links:inline"),
+    NodeId.make("subagent:links:remote"),
+  ]);
+  assert.deepEqual(
+    links.subagents.find((subagent) => subagent.id === NodeId.make("subagent:links:remote"))
+      ?.remoteChild,
+    {
+      environmentId: EnvironmentId.make("environment:links:vps"),
+      threadId: ThreadId.make("thread:links:there"),
+      label: "vps",
+    },
+  );
+  assert.deepEqual(
+    links.transfers.map((transfer) => transfer.id),
+    [ContextTransferId.make("transfer:links:merge")],
+  );
+  assert.deepEqual(yield* store.getThreadFamilyLinks(ThreadId.make("thread:links:unknown")), {
+    rootThreadId: null,
+    subagents: [],
+    transfers: [],
+    truncated: false,
+  });
+});
+
 const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
   const store = yield* ProjectionStore.ProjectionStoreV2;
   const sql = yield* SqlClient.SqlClient;
@@ -3732,6 +3909,10 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
   it.effect(
     "worktree path and title lookups skip deleted threads, and can include archived ones",
     () => threadWorktreePathsIncludeArchivedOnRequest,
+  );
+  it.effect(
+    "family links read detached subagents and non-lineage transfers of the active family",
+    () => threadFamilyLinksReadOnlyWhatShellsCannotShow,
   );
   it.effect("keeps a run's explicit queue marker through a run.updated that omits it", () =>
     Effect.gen(function* () {
