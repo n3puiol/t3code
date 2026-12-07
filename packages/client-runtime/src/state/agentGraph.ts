@@ -180,8 +180,13 @@ export interface AgentGraphLayoutNode {
 
 export interface AgentGraphLayoutEdge {
   readonly edge: AgentGraphEdge;
-  /** An SVG path in the layout's coordinates. */
+  /** An SVG path in the layout's coordinates, always drawn from parent to child for tree pairs. */
   readonly path: string;
+  /**
+   * A cross edge between a parent and its child follows their tree edge instead of a curve of its
+   * own; `towardStart` says it points from the child back to the parent.
+   */
+  readonly towardStart: boolean;
 }
 
 export interface AgentGraphLayout {
@@ -232,12 +237,19 @@ export function layoutAgentGraph(graph: AgentGraph): AgentGraphLayout {
   };
   for (const root of children.get(null) ?? []) place(root, 0);
 
+  const parentOf = new Map(graph.nodes.map((node) => [node.key, node.parentKey]));
   const edges: AgentGraphLayoutEdge[] = [];
   for (const edge of graph.edges) {
     const from = placed.get(edge.from);
     const to = placed.get(edge.to);
     if (from === undefined || to === undefined) continue;
-    edges.push({ edge, path: edge.tree ? treePath(from, to) : crossPath(from, to) });
+    if (edge.tree || parentOf.get(edge.to) === edge.from) {
+      edges.push({ edge, path: treePath(from, to), towardStart: false });
+    } else if (parentOf.get(edge.from) === edge.to) {
+      edges.push({ edge, path: treePath(to, from), towardStart: true });
+    } else {
+      edges.push({ edge, path: crossPath(from, to), towardStart: false });
+    }
   }
 
   return {

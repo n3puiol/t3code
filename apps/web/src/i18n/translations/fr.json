@@ -23182,5 +23182,22 @@
   "cae9a2562d292fb2": "Supprimé lorsque vous vous déconnectez de T3 Connect ou changez de compte.",
   "d26940b4c84bc412": "Impossible d’associer directement",
   "cf60d69dc03bf548": "Cette route a été modifiée ou supprimée pendant l’association.",
-  "7fb949a3145125c8": "Association…"
+  "7fb949a3145125c8": "Association…",
+  "615eade32e26ded4": "Afficher le graphe des agents",
+  "d9eb69a309f4bd65": "Agents",
+  "02b08a7e6ba7597a": "Sous-agent",
+  "c9600d7b4cb1aa52": "Sous-agent du fournisseur",
+  "0932fae3c673f5f3": "Délégué à un autre environnement",
+  "b5378933d5a4948a": "Fork",
+  "88733d330eef437a": "Discussion annexe",
+  "00dbc12c7afdb5cf": "Étape de workflow",
+  "f3df997c747d5cc8": "Fusionné en retour",
+  "72c249cc5d1795f0": "Changement de fournisseur",
+  "e3b443b462d57599": "Résultat du sous-agent",
+  "1d1c057b15f24417": "Chargement des agents",
+  "55a183c0966c8c12": "Cette famille est grande : ses sous-agents du fournisseur et transferts les plus anciens ne sont pas affichés.",
+  "d5dc564d1156ba80": "Ce fil n’a pas encore de sous-agents, de forks ni de discussions annexes. Ils apparaîtront ici dès que des agents les lanceront.",
+  "ab3eb29c2afd79f9": "Réponse requise",
+  "5d2bf1af05fe3cb0": [["status"], " · sur ", ["label"]],
+  "91b64f4378f48267": "Graphe des agents : Basculer"
 }

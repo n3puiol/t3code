@@ -182,7 +182,12 @@ describe("layoutAgentGraph", () => {
           node.y + AGENT_GRAPH_NODE_HEIGHT <= layout.height,
       ),
     ).toBe(true);
-    expect(layout.edges.find((edge) => !edge.edge.tree)?.path).toMatch(/^M /);
+    // The fork's merge back reaches its own parent, so it follows their tree edge back up.
+    const mergeBack = layout.edges.find((edge) => !edge.edge.tree)!;
+    expect(mergeBack.towardStart).toBe(true);
+    expect(mergeBack.path).toBe(
+      layout.edges.find((edge) => edge.edge.tree && edge.edge.to === "thread:fork")!.path,
+    );
 
     const withoutTransfers = layoutAgentGraph(
       buildAgentGraph({ rootThreadId: root, threads: family, links: { ...links, transfers: [] } }),

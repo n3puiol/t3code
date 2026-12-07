@@ -23087,5 +23087,22 @@
   "cae9a2562d292fb2": "Removido quando você sai do T3 Connect ou troca de conta.",
   "d26940b4c84bc412": "Não foi possível parear diretamente",
   "cf60d69dc03bf548": "Esta rota foi alterada ou removida durante o pareamento.",
-  "7fb949a3145125c8": "Pareando…"
+  "7fb949a3145125c8": "Pareando…",
+  "615eade32e26ded4": "Mostrar grafo de agentes",
+  "d9eb69a309f4bd65": "Agentes",
+  "02b08a7e6ba7597a": "Subagente",
+  "c9600d7b4cb1aa52": "Subagente do provedor",
+  "0932fae3c673f5f3": "Delegado a outro ambiente",
+  "b5378933d5a4948a": "Fork",
+  "88733d330eef437a": "Chat paralelo",
+  "00dbc12c7afdb5cf": "Etapa do workflow",
+  "f3df997c747d5cc8": "Mesclado de volta",
+  "72c249cc5d1795f0": "Troca de provedor",
+  "e3b443b462d57599": "Resultado do subagente",
+  "1d1c057b15f24417": "Carregando agentes",
+  "55a183c0966c8c12": "Esta família é grande, então seus subagentes do provedor e transferências mais antigos não são exibidos.",
+  "d5dc564d1156ba80": "Esta thread ainda não tem subagentes, forks nem chats paralelos. Eles aparecem aqui quando agentes os iniciam.",
+  "ab3eb29c2afd79f9": "Precisa de resposta",
+  "5d2bf1af05fe3cb0": [["status"], " · em ", ["label"]],
+  "91b64f4378f48267": "Grafo de agentes: Alternar"
 }

@@ -76,6 +76,7 @@ export const STATIC_KEYBINDING_COMMANDS = [
   "view.reopenClosed",
   "pullRequest.copyNumber",
   "diff.toggle",
+  "agentGraph.toggle",
   "preview.toggle",
   "preview.refresh",
   "preview.focusUrl",

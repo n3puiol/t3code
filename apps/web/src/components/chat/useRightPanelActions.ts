@@ -360,6 +360,9 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     },
     "threadPanel.toggle": () => toggleThreadPanel(),
     "diff.toggle": () => onToggleDiff(),
+    "agentGraph.toggle": () => {
+      if (activeThreadRef) useRightPanelStore.getState().toggle(activeThreadRef, "agent-graph");
+    },
   } satisfies ChatShortcutCommands;
 
   return {
