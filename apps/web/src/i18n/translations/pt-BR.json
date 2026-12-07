@@ -23104,5 +23104,8 @@
   "d5dc564d1156ba80": "Esta thread ainda não tem subagentes, forks nem chats paralelos. Eles aparecem aqui quando agentes os iniciam.",
   "ab3eb29c2afd79f9": "Precisa de resposta",
   "5d2bf1af05fe3cb0": [["status"], " · em ", ["label"]],
-  "91b64f4378f48267": "Grafo de agentes: Alternar"
+  "91b64f4378f48267": "Grafo de agentes: Alternar",
+  "82a0adf6c3897951": "Mensagem de agente",
+  "93634c1ac8305950": "Outra thread",
+  "f70009cf4f8ee449": [["status"], " · outra thread"]
 }

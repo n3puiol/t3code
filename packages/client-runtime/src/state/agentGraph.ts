@@ -31,7 +31,8 @@ export type AgentGraphTreeEdgeKind =
   | "remote";
 export type AgentGraphEdgeKind =
   | AgentGraphTreeEdgeKind
-  | Exclude<OrchestrationV2ContextTransferType, "fork" | "subagent_spawn">;
+  | Exclude<OrchestrationV2ContextTransferType, "fork" | "subagent_spawn">
+  | "message";
 
 export type AgentGraphNode =
   | {
@@ -47,6 +48,15 @@ export type AgentGraphNode =
       readonly parentKey: string;
       readonly createdAtMs: number;
       readonly subagent: OrchestrationV2ThreadFamilyLinkSubagent;
+    }
+  | {
+      /** A thread of another family that an agent here messaged, or that messaged one here. */
+      readonly key: string;
+      readonly kind: "outside";
+      readonly parentKey: null;
+      readonly createdAtMs: number;
+      readonly threadId: ThreadId;
+      readonly title: string;
     };
 
 export interface AgentGraphEdge {
@@ -57,6 +67,8 @@ export interface AgentGraphEdge {
   /** Tree edges place nodes; the rest are drawn over the tree and never move it. */
   readonly tree: boolean;
   readonly status: string | null;
+  /** How many messages a `message` edge stands for. */
+  readonly count?: number;
 }
 
 export interface AgentGraph {
@@ -80,8 +92,9 @@ function treeEdgeKind(thread: OrchestrationV2ThreadShell): AgentGraphTreeEdgeKin
 
 /**
  * One family as a forest: threads hang from their lineage parent, detached subagents from the
- * subagent or thread that launched them, and transfers become cross edges. A node whose parent is
- * not in the family (archived, or outside the read) starts its own tree.
+ * subagent or thread that launched them, and transfers and agent messages become cross edges. A
+ * node whose parent is not in the family (archived, or outside the read) starts its own tree, as
+ * does each thread outside the family that messaged it or that it messaged.
  */
 export function buildAgentGraph(input: {
   readonly rootThreadId: ThreadId;
@@ -145,6 +158,21 @@ export function buildAgentGraph(input: {
     });
   }
 
+  // Outside threads start their own trees, after the family's.
+  for (const outside of input.links?.outsideThreads ?? []) {
+    const key = agentGraphThreadKey(outside.threadId);
+    if (keys.has(key)) continue;
+    keys.add(key);
+    nodes.push({
+      key,
+      kind: "outside",
+      parentKey: null,
+      createdAtMs: Number.MAX_SAFE_INTEGER,
+      threadId: outside.threadId,
+      title: outside.title,
+    });
+  }
+
   const placedKeys = new Set(nodes.map((node) => node.key));
   const seenTransfers = new Set<string>();
   // Newest first, so a repeated hand-off keeps its latest status.
@@ -156,6 +184,20 @@ export function buildAgentGraph(input: {
     if (!placedKeys.has(from) || !placedKeys.has(to) || seenTransfers.has(key)) continue;
     seenTransfers.add(key);
     edges.push({ key, kind: transfer.type, from, to, tree: false, status: transfer.status });
+  }
+  for (const link of input.links?.messages ?? []) {
+    const from = agentGraphThreadKey(link.senderThreadId);
+    const to = agentGraphThreadKey(link.targetThreadId);
+    if (!placedKeys.has(from) || !placedKeys.has(to)) continue;
+    edges.push({
+      key: `${from}>${to}:message`,
+      kind: "message",
+      from,
+      to,
+      tree: false,
+      status: null,
+      count: link.count,
+    });
   }
 
   return {
@@ -170,6 +212,7 @@ export const AGENT_GRAPH_NODE_WIDTH = 220;
 export const AGENT_GRAPH_NODE_HEIGHT = 64;
 const COLUMN_GAP = 24;
 const ROW_GAP = 56;
+const LANE_GAP = 10;
 
 export interface AgentGraphLayoutNode {
   readonly node: AgentGraphNode;
@@ -238,15 +281,38 @@ export function layoutAgentGraph(graph: AgentGraph): AgentGraphLayout {
   for (const root of children.get(null) ?? []) place(root, 0);
 
   const parentOf = new Map(graph.nodes.map((node) => [node.key, node.parentKey]));
+  // Cross edges along one parent-child pair fan out beside each other instead of overlapping.
+  const lanes = new Map<string, number>();
+  const laneCounts = new Map<string, number>();
+  for (const edge of graph.edges) {
+    if (edge.tree) continue;
+    const pair =
+      parentOf.get(edge.to) === edge.from
+        ? `${edge.from}>${edge.to}`
+        : parentOf.get(edge.from) === edge.to
+          ? `${edge.to}>${edge.from}`
+          : null;
+    if (pair === null) continue;
+    const lane = laneCounts.get(pair) ?? 0;
+    lanes.set(edge.key, lane);
+    laneCounts.set(pair, lane + 1);
+  }
+  const shift = (edge: AgentGraphEdge, pair: string) => {
+    const lane = lanes.get(edge.key);
+    const count = laneCounts.get(pair) ?? 1;
+    return lane === undefined ? 0 : (lane - (count - 1) / 2) * LANE_GAP;
+  };
   const edges: AgentGraphLayoutEdge[] = [];
   for (const edge of graph.edges) {
     const from = placed.get(edge.from);
     const to = placed.get(edge.to);
     if (from === undefined || to === undefined) continue;
     if (edge.tree || parentOf.get(edge.to) === edge.from) {
-      edges.push({ edge, path: treePath(from, to), towardStart: false });
+      const dx = shift(edge, `${edge.from}>${edge.to}`);
+      edges.push({ edge, path: treePath(from, to, dx), towardStart: false });
     } else if (parentOf.get(edge.from) === edge.to) {
-      edges.push({ edge, path: treePath(to, from), towardStart: true });
+      const dx = shift(edge, `${edge.to}>${edge.from}`);
+      edges.push({ edge, path: treePath(to, from, dx), towardStart: true });
     } else {
       edges.push({ edge, path: crossPath(from, to), towardStart: false });
     }
@@ -263,10 +329,10 @@ export function layoutAgentGraph(graph: AgentGraph): AgentGraphLayout {
   };
 }
 
-function treePath(from: AgentGraphLayoutNode, to: AgentGraphLayoutNode): string {
-  const x1 = from.x + AGENT_GRAPH_NODE_WIDTH / 2;
+function treePath(from: AgentGraphLayoutNode, to: AgentGraphLayoutNode, dx = 0): string {
+  const x1 = from.x + AGENT_GRAPH_NODE_WIDTH / 2 + dx;
   const y1 = from.y + AGENT_GRAPH_NODE_HEIGHT;
-  const x2 = to.x + AGENT_GRAPH_NODE_WIDTH / 2;
+  const x2 = to.x + AGENT_GRAPH_NODE_WIDTH / 2 + dx;
   const y2 = to.y;
   const bend = (y2 - y1) / 2;
   return `M ${x1} ${y1} C ${x1} ${y1 + bend}, ${x2} ${y2 - bend}, ${x2} ${y2}`;
@@ -286,6 +352,8 @@ const NO_LINKS: OrchestrationV2ThreadFamilyLinks = {
   rootThreadId: null,
   subagents: [],
   transfers: [],
+  messages: [],
+  outsideThreads: [],
   truncated: false,
 };
 const NO_THREADS: ReadonlyArray<OrchestrationV2ThreadShell> = [];

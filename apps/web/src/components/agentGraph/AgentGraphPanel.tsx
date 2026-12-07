@@ -11,12 +11,13 @@ import {
 import type { ScopedThreadRef, ServerProvider } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { msg, useGT, useMessages } from "gt-react";
-import { MinusIcon, NetworkIcon, PlusIcon } from "lucide-react";
+import { MessagesSquareIcon, MinusIcon, NetworkIcon, PlusIcon } from "lucide-react";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 import { openSideThread, resolveThreadOpenRoute } from "../../lib/sideChatPane";
 import { cn } from "../../lib/utils";
+import { useQuietThreadShell } from "../../state/entities";
 import { useEnvironmentProviders } from "../../state/environments";
 import { useLinkedThreadOpener } from "../../state/linkedThreadView";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
@@ -41,6 +42,7 @@ const EDGE_LABELS = {
   merge_back: msg({ context: "agent graph edge" })`Merged back`,
   provider_handoff: msg({ context: "agent graph edge" })`Provider handoff`,
   subagent_result: msg({ context: "agent graph edge" })`Subagent result`,
+  message: msg({ context: "agent graph edge" })`Agent message`,
 } satisfies Record<AgentGraphEdgeKind, unknown>;
 
 /** Lineage edges stay quiet; context moving between threads stands out. */
@@ -52,10 +54,23 @@ function edgeClassName(kind: AgentGraphEdgeKind): string {
       return "stroke-info";
     case "remote":
       return "stroke-warning";
+    case "message":
+      return "stroke-success";
     case "side_chat":
       return "stroke-muted-foreground/35";
     default:
       return "stroke-muted-foreground/55";
+  }
+}
+
+function arrowClassName(kind: AgentGraphEdgeKind): string {
+  switch (kind) {
+    case "message":
+      return "fill-success";
+    case "remote":
+      return "fill-warning";
+    default:
+      return "fill-info";
   }
 }
 
@@ -64,6 +79,8 @@ function edgeDash(kind: AgentGraphEdgeKind): string | undefined {
     case "fork":
     case "merge_back":
       return "6 4";
+    case "message":
+      return "4 3";
     case "remote":
     case "provider_handoff":
     case "subagent_result":
@@ -182,17 +199,20 @@ export function AgentGraphPanel({ threadRef }: { readonly threadRef: ScopedThrea
               aria-hidden="true"
             >
               <defs>
-                <marker
-                  id={markerId}
-                  viewBox="0 0 8 8"
-                  refX="7"
-                  refY="4"
-                  markerWidth="6"
-                  markerHeight="6"
-                  orient="auto-start-reverse"
-                >
-                  <path d="M 0 0 L 8 4 L 0 8 z" className="fill-info" />
-                </marker>
+                {kinds.map((kind) => (
+                  <marker
+                    key={kind}
+                    id={`${markerId}-${kind}`}
+                    viewBox="0 0 8 8"
+                    refX="7"
+                    refY="4"
+                    markerWidth="6"
+                    markerHeight="6"
+                    orient="auto-start-reverse"
+                  >
+                    <path d="M 0 0 L 8 4 L 0 8 z" className={arrowClassName(kind)} />
+                  </marker>
+                ))}
               </defs>
               {layout.edges.map(({ edge, path, towardStart }) => (
                 <path
@@ -201,11 +221,19 @@ export function AgentGraphPanel({ threadRef }: { readonly threadRef: ScopedThrea
                   fill="none"
                   strokeWidth={edge.tree ? 1.5 : 1.75}
                   strokeDasharray={edgeDash(edge.kind)}
-                  markerStart={!edge.tree && towardStart ? `url(#${markerId})` : undefined}
-                  markerEnd={!edge.tree && !towardStart ? `url(#${markerId})` : undefined}
+                  markerStart={
+                    !edge.tree && towardStart ? `url(#${markerId}-${edge.kind})` : undefined
+                  }
+                  markerEnd={
+                    !edge.tree && !towardStart ? `url(#${markerId}-${edge.kind})` : undefined
+                  }
                   className={edgeClassName(edge.kind)}
                 >
-                  <title>{m(EDGE_LABELS[edge.kind])}</title>
+                  <title>
+                    {edge.count === undefined || edge.count < 2
+                      ? m(EDGE_LABELS[edge.kind])
+                      : `${m(EDGE_LABELS[edge.kind])} ×${edge.count}`}
+                  </title>
                 </path>
               ))}
             </svg>
@@ -255,6 +283,8 @@ function AgentGraphNodeCard(props: {
       return <NativeNodeCard {...props} node={node} />;
     case "remote":
       return <RemoteNodeCard {...props} node={node} />;
+    case "outside":
+      return <OutsideNodeCard {...props} node={node} />;
   }
 }
 
@@ -392,6 +422,48 @@ function RemoteNodeCard(props: {
       title={title}
       detail={gt`${{ status: statusLabel }} · on ${{ label }}`}
       handlers={opener ? trigger(opener.open, { panel: opener.mode === "linked" }) : {}}
+    />
+  );
+}
+
+function OutsideNodeCard(props: {
+  readonly node: Extract<AgentGraphNode, { kind: "outside" }>;
+  readonly threadRef: ScopedThreadRef;
+  readonly providers: ReadonlyArray<ServerProvider> | undefined;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const navigate = useNavigate();
+  const ref = scopeThreadRef(props.threadRef.environmentId, props.node.threadId);
+  // Shown with its live status when this client has its shell, as most open threads are.
+  const shell = useQuietThreadShell(ref);
+  const provider = props.providers?.find((entry) => entry.instanceId === shell?.providerInstanceId);
+  const status =
+    shell === null
+      ? null
+      : shell.hasPendingUserInput || shell.hasPendingApprovals
+        ? "waiting"
+        : (shell.runtime?.status ?? null);
+  return (
+    <NodeCardFrame
+      icon={
+        <ThreadRelationshipIcon
+          driver={provider?.driver}
+          provider={provider}
+          status={status}
+          fallbackIcon={MessagesSquareIcon}
+        />
+      }
+      title={shell?.title ?? props.node.title}
+      detail={
+        status === null
+          ? gt`Another thread`
+          : gt`${{ status: threadRelationshipStatusLabel(status, m) }} · another thread`
+      }
+      handlers={{
+        onClick: () =>
+          void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(ref) }),
+      }}
     />
   );
 }

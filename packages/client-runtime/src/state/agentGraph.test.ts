@@ -87,6 +87,15 @@ function transfer(
   };
 }
 
+function message(sender: string, target: string, count: number) {
+  return {
+    senderThreadId: ThreadId.make(sender),
+    targetThreadId: ThreadId.make(target),
+    count,
+    latestAt: at(45),
+  };
+}
+
 const family = [
   thread("root", 0),
   thread("child", 1, { parentThreadId: root, relationshipToParent: "subagent" }),
@@ -116,6 +125,12 @@ describe("buildAgentGraph", () => {
           transfer("merge:old", "merge_back", "fork", "root", "consumed"),
           transfer("handoff:lost", "provider_handoff", "archived", "root"),
         ],
+        messages: [
+          message("outside", "child", 2),
+          // Its sender is archived, so it has no node to start from.
+          message("archived", "root", 1),
+        ],
+        outsideThreads: [{ threadId: ThreadId.make("outside"), title: "Review the API" }],
         truncated: true,
       },
     });
@@ -132,6 +147,7 @@ describe("buildAgentGraph", () => {
       "subagent:native": ["native", "thread:child"],
       "subagent:nested": ["native", "subagent:native"],
       "subagent:remote": ["remote", "thread:root"],
+      "thread:outside": ["outside", null],
     });
     expect(graph.edges.map((edge) => [edge.kind, edge.to, edge.tree, edge.status])).toEqual([
       ["subagent", "thread:child", true, "idle"],
@@ -141,7 +157,9 @@ describe("buildAgentGraph", () => {
       ["native", "subagent:nested", true, "running"],
       ["remote", "subagent:remote", true, "running"],
       ["merge_back", "thread:root", false, "pending"],
+      ["message", "thread:child", false, null],
     ]);
+    expect(graph.edges.find((edge) => edge.kind === "message")?.count).toBe(2);
     expect(graph.truncated).toBe(true);
   });
 });
@@ -152,6 +170,8 @@ describe("layoutAgentGraph", () => {
       rootThreadId: root,
       subagents: [subagent("late", "root", { startedSecond: 50 })],
       transfers: [transfer("merge", "merge_back", "fork", "root")],
+      messages: [],
+      outsideThreads: [],
       truncated: false,
     };
     const layout = layoutAgentGraph(
@@ -188,6 +208,17 @@ describe("layoutAgentGraph", () => {
     expect(mergeBack.path).toBe(
       layout.edges.find((edge) => edge.edge.tree && edge.edge.to === "thread:fork")!.path,
     );
+
+    // A message along the same pair fans out beside the merge back instead of hiding it.
+    const both = layoutAgentGraph(
+      buildAgentGraph({
+        rootThreadId: root,
+        threads: family,
+        links: { ...links, messages: [message("root", "fork", 1)] },
+      }),
+    );
+    const [first, second] = both.edges.filter((edge) => !edge.edge.tree);
+    expect(first!.path).not.toBe(second!.path);
 
     const withoutTransfers = layoutAgentGraph(
       buildAgentGraph({ rootThreadId: root, threads: family, links: { ...links, transfers: [] } }),

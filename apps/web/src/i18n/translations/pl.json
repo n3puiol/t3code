@@ -24729,5 +24729,8 @@
   "d5dc564d1156ba80": "Ten wątek nie ma jeszcze subagentów, forków ani czatów bocznych. Pojawią się tutaj, gdy agenci je uruchomią.",
   "ab3eb29c2afd79f9": "Wymaga odpowiedzi",
   "5d2bf1af05fe3cb0": [["status"], " · na ", ["label"]],
-  "91b64f4378f48267": "Graf agentów: Przełącz"
+  "91b64f4378f48267": "Graf agentów: Przełącz",
+  "82a0adf6c3897951": "Wiadomość agenta",
+  "93634c1ac8305950": "Inny wątek",
+  "f70009cf4f8ee449": [["status"], " · inny wątek"]
 }

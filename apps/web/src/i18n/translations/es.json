@@ -23088,5 +23088,8 @@
   "d5dc564d1156ba80": "Este hilo aún no tiene subagentes, bifurcaciones ni chats laterales. Aparecerán aquí cuando los agentes los inicien.",
   "ab3eb29c2afd79f9": "Necesita una respuesta",
   "5d2bf1af05fe3cb0": [["status"], " · en ", ["label"]],
-  "91b64f4378f48267": "Grafo de agentes: Alternar"
+  "91b64f4378f48267": "Grafo de agentes: Alternar",
+  "82a0adf6c3897951": "Mensaje de agente",
+  "93634c1ac8305950": "Otro hilo",
+  "f70009cf4f8ee449": [["status"], " · otro hilo"]
 }

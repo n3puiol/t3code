@@ -22,6 +22,6 @@ T3 Code supports running parallel agents—either spawned natively by a provider
 
 ## See the whole family at once
 
-The **Agents** panel draws every agent working on a thread as a tree: its subagents and their own subagents, forks, side chats, provider-native subagents, and tasks running on linked machines. Each card shows the agent's status and model, and arrows show work coming back, such as a subagent's result or a fork merged back. Click a card to open that agent's thread.
+The **Agents** panel draws every agent working on a thread as a tree: its subagents and their own subagents, forks, side chats, provider-native subagents, and tasks running on linked machines. Each card shows the agent's status and model, and arrows show work coming back, such as a subagent's result or a fork merged back, and messages agents send each other. A thread outside the family that exchanged messages with it appears beside the tree. Click a card to open that agent's thread.
 
 Open it with **Show agent graph** in the command palette (`Cmd`/`Ctrl`+`K`) or the graph button in the thread's **Lineage** section. You can also bind **Agent Graph: Toggle** in [keybindings](./keybindings.md). The panel is available on web and desktop.

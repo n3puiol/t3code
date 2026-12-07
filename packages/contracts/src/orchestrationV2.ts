@@ -4796,15 +4796,28 @@ export const OrchestrationV2ThreadFamilyLinkTransfer = Schema.Struct({
 export type OrchestrationV2ThreadFamilyLinkTransfer =
   typeof OrchestrationV2ThreadFamilyLinkTransfer.Type;
 
+/** The messages one thread's agent sent another (`t3_thread_send`), counted per pair. */
+export const OrchestrationV2ThreadFamilyLinkMessages = Schema.Struct({
+  senderThreadId: ThreadId,
+  targetThreadId: ThreadId,
+  count: NonNegativeInt,
+  latestAt: Schema.DateTimeUtc,
+});
+export type OrchestrationV2ThreadFamilyLinkMessages =
+  typeof OrchestrationV2ThreadFamilyLinkMessages.Type;
+
 /**
  * What `getThreadFamily`'s shells cannot show about a family, newest first: subagents without a
- * child thread here, and context transfers touching an active member other than forks and
- * subagent spawns, which lineage already names. `truncated` when either list hit its cap.
+ * child thread here, context transfers touching an active member other than forks and subagent
+ * spawns, which lineage already names, and agent messages into or out of the family.
+ * `outsideThreads` titles the message ends outside the family. `truncated` when a list hit its cap.
  */
 export const OrchestrationV2ThreadFamilyLinks = Schema.Struct({
   rootThreadId: Schema.NullOr(ThreadId),
   subagents: Schema.Array(OrchestrationV2ThreadFamilyLinkSubagent),
   transfers: Schema.Array(OrchestrationV2ThreadFamilyLinkTransfer),
+  messages: Schema.Array(OrchestrationV2ThreadFamilyLinkMessages),
+  outsideThreads: Schema.Array(Schema.Struct({ threadId: ThreadId, title: Schema.String })),
   truncated: Schema.Boolean,
 });
 export type OrchestrationV2ThreadFamilyLinks = typeof OrchestrationV2ThreadFamilyLinks.Type;

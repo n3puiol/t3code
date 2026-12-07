@@ -22937,5 +22937,8 @@
   "d5dc564d1156ba80": "Den här tråden har inga subagenter, forkar eller sidochattar än. De visas här när agenter startar dem.",
   "ab3eb29c2afd79f9": "Behöver svar",
   "5d2bf1af05fe3cb0": [["status"], " · på ", ["label"]],
-  "91b64f4378f48267": "Agentgraf: Växla"
+  "91b64f4378f48267": "Agentgraf: Växla",
+  "82a0adf6c3897951": "Agentmeddelande",
+  "93634c1ac8305950": "Annan tråd",
+  "f70009cf4f8ee449": [["status"], " · annan tråd"]
 }

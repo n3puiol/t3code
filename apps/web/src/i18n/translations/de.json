@@ -23163,5 +23163,8 @@
   "d5dc564d1156ba80": "Dieser Thread hat noch keine Subagenten, Forks oder Nebenchats. Sie erscheinen hier, sobald Agents sie starten.",
   "ab3eb29c2afd79f9": "Wartet auf Eingabe",
   "5d2bf1af05fe3cb0": [["status"], " · auf ", ["label"]],
-  "91b64f4378f48267": "Agent-Graph: Umschalten"
+  "91b64f4378f48267": "Agent-Graph: Umschalten",
+  "82a0adf6c3897951": "Agent-Nachricht",
+  "93634c1ac8305950": "Anderer Thread",
+  "f70009cf4f8ee449": [["status"], " · anderer Thread"]
 }

@@ -2199,6 +2199,37 @@ const threadFamilyLinksReadOnlyWhatShellsCannotShow = Effect.gen(function* () {
   });
   yield* addSubagent("subagent:links:archived", { threadId: archivedId });
   yield* addSubagent("subagent:links:other", { threadId: otherId });
+  const addMessage = (id: string, threadId: ThreadId, senderThreadId?: ThreadId) =>
+    store.apply({
+      id: EventId.make(`event:${id}:message`),
+      type: "message.updated",
+      threadId,
+      occurredAt: now,
+      payload: {
+        id: MessageId.make(id),
+        threadId,
+        runId: null,
+        nodeId: null,
+        role: "user",
+        text: "Check line 42",
+        attachments: [],
+        streaming: false,
+        createdBy: senderThreadId === undefined ? "user" : "agent",
+        creationSource: "web",
+        ...(senderThreadId === undefined ? {} : { senderThreadId }),
+        createdAt: now,
+        updatedAt: now,
+      },
+    });
+  const unrelatedId = ThreadId.make("thread:links:unrelated");
+  yield* createThread(unrelatedId, { parentThreadId: null, rootThreadId: unrelatedId });
+  yield* addMessage("message:links:in-1", childId, otherId);
+  yield* addMessage("message:links:in-2", childId, otherId);
+  yield* addMessage("message:links:out", otherId, rootId);
+  // A thread messaging itself, a user's message, and messages between other families are not links.
+  yield* addMessage("message:links:self", childId, childId);
+  yield* addMessage("message:links:user", childId);
+  yield* addMessage("message:links:elsewhere", unrelatedId, otherId);
   yield* addTransfer("transfer:links:merge", "merge_back", childId, rootId);
   yield* addTransfer("transfer:links:spawn", "subagent_spawn", rootId, childId);
   yield* addTransfer("transfer:links:other", "provider_handoff", otherId, otherId);
@@ -2223,10 +2254,22 @@ const threadFamilyLinksReadOnlyWhatShellsCannotShow = Effect.gen(function* () {
     links.transfers.map((transfer) => transfer.id),
     [ContextTransferId.make("transfer:links:merge")],
   );
+  assert.deepEqual(
+    links.messages
+      .map((link) => [link.senderThreadId, link.targetThreadId, link.count])
+      .toSorted(([left], [right]) => String(left).localeCompare(String(right))),
+    [
+      [otherId, childId, 2],
+      [rootId, otherId, 1],
+    ],
+  );
+  assert.deepEqual(links.outsideThreads, [{ threadId: otherId, title: otherId }]);
   assert.deepEqual(yield* store.getThreadFamilyLinks(ThreadId.make("thread:links:unknown")), {
     rootThreadId: null,
     subagents: [],
     transfers: [],
+    messages: [],
+    outsideThreads: [],
     truncated: false,
   });
 });
@@ -3911,7 +3954,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     () => threadWorktreePathsIncludeArchivedOnRequest,
   );
   it.effect(
-    "family links read detached subagents and non-lineage transfers of the active family",
+    "family links read detached subagents, non-lineage transfers and agent messages of the active family",
     () => threadFamilyLinksReadOnlyWhatShellsCannotShow,
   );
   it.effect("keeps a run's explicit queue marker through a run.updated that omits it", () =>

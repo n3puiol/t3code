@@ -23199,5 +23199,8 @@
   "d5dc564d1156ba80": "Ce fil n’a pas encore de sous-agents, de forks ni de discussions annexes. Ils apparaîtront ici dès que des agents les lanceront.",
   "ab3eb29c2afd79f9": "Réponse requise",
   "5d2bf1af05fe3cb0": [["status"], " · sur ", ["label"]],
-  "91b64f4378f48267": "Graphe des agents : Basculer"
+  "91b64f4378f48267": "Graphe des agents : Basculer",
+  "82a0adf6c3897951": "Message d’agent",
+  "93634c1ac8305950": "Autre fil",
+  "f70009cf4f8ee449": [["status"], " · autre fil"]
 }

@@ -22802,5 +22802,8 @@
   "d5dc564d1156ba80": "This thread has no subagents, forks or side chats yet. They appear here as agents start them.",
   "ab3eb29c2afd79f9": "Needs input",
   "5d2bf1af05fe3cb0": [["status"], " · on ", ["label"]],
-  "91b64f4378f48267": "Agent Graph: Toggle"
+  "91b64f4378f48267": "Agent Graph: Toggle",
+  "82a0adf6c3897951": "Agent message",
+  "93634c1ac8305950": "Another thread",
+  "f70009cf4f8ee449": [["status"], " · another thread"]
 }

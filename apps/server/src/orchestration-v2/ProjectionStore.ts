@@ -16,6 +16,7 @@ import { truncatedCommandNotificationPrefix } from "@t3tools/shared/toolActivity
 import type {
   OrchestrationV2ThreadLinkMetadata,
   OrchestrationV2ThreadFamilyLinks,
+  OrchestrationV2ThreadFamilyLinkMessages,
   OrchestrationV2ThreadFamilyLinkSubagent,
   OrchestrationV2ThreadFamilyLinkTransfer,
   OrchestrationV2SearchThreadInput,
@@ -119,6 +120,7 @@ import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { TURN_FOLD_CLASSIFICATION_TEXT_MAX_CHARS } from "@t3tools/shared/turnFoldReplies";
 import { threadHtmlRenderAttachmentIds } from "../attachmentStore.ts";
 import { DELEGATED_TASK_MESSAGE_CONDITION } from "./delegatedTaskMessage.ts";
+import { AGENT_SENT_MESSAGE_CONDITION, AGENT_SENT_MESSAGE_SENDER } from "./agentSentMessage.ts";
 import {
   DEFERRED_COMMAND_MESSAGE_CONDITION,
   JAVASCRIPT_TRIM_WHITESPACE,
@@ -12069,7 +12071,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       `;
       const root = roots[0]?.root_thread_id ?? null;
       if (root === null) {
-        return { rootThreadId: null, subagents: [], transfers: [], truncated: false };
+        return {
+          rootThreadId: null,
+          subagents: [],
+          transfers: [],
+          messages: [],
+          outsideThreads: [],
+          truncated: false,
+        };
       }
       // The same expression as orchestration_v2_projection_threads_root_thread_idx.
       const familyIds = sql`
@@ -12079,7 +12088,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           AND deleted_at IS NULL
           AND archived_at IS NULL
       `;
-      const [subagentRows, transferRows] = yield* Effect.all([
+      const sender = sql.literal(AGENT_SENT_MESSAGE_SENDER);
+      const [subagentRows, transferRows, messageRows] = yield* Effect.all([
         sql<PayloadRow>`
           SELECT payload_json FROM orchestration_v2_projection_subagents
           WHERE thread_id IN (${familyIds}) AND child_thread_id IS NULL
@@ -12094,7 +12104,45 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ORDER BY rowid DESC
           LIMIT ${THREAD_FAMILY_LINKS_LIMIT + 1}
         `,
+        sql<{
+          readonly sender_thread_id: string;
+          readonly target_thread_id: string;
+          readonly message_count: number;
+          readonly latest_at: string;
+        }>`
+          SELECT ${sender} AS sender_thread_id, thread_id AS target_thread_id,
+            COUNT(*) AS message_count, MAX(created_at) AS latest_at
+          FROM orchestration_v2_projection_messages
+          WHERE ${sql.literal(AGENT_SENT_MESSAGE_CONDITION)}
+            AND (thread_id IN (${familyIds}) OR ${sender} IN (${familyIds}))
+            AND ${sender} != thread_id
+          GROUP BY ${sender}, thread_id
+          ORDER BY latest_at DESC
+          LIMIT ${THREAD_FAMILY_LINKS_LIMIT + 1}
+        `,
       ]);
+      const messages = messageRows
+        .slice(0, THREAD_FAMILY_LINKS_LIMIT)
+        .map((row): OrchestrationV2ThreadFamilyLinkMessages => ({
+          senderThreadId: ThreadId.make(row.sender_thread_id),
+          targetThreadId: ThreadId.make(row.target_thread_id),
+          count: row.message_count,
+          latestAt: DateTime.makeUnsafe(row.latest_at),
+        }));
+      const messageEnds = [
+        ...new Set(messages.flatMap((link) => [link.senderThreadId, link.targetThreadId])),
+      ];
+      // Titles of the ends outside the family; deleted and archived threads drop out with them.
+      const outsideThreads =
+        messageEnds.length === 0
+          ? []
+          : yield* sql<{ readonly thread_id: string; readonly title: string }>`
+              SELECT thread_id, title FROM orchestration_v2_projection_threads
+              WHERE thread_id IN ${sql.in(messageEnds)}
+                AND thread_id NOT IN (${familyIds})
+                AND deleted_at IS NULL
+                AND archived_at IS NULL
+            `;
       const [subagents, transfers] = yield* Effect.all([
         decodeRows(
           decodeSubagentPayload,
@@ -12140,9 +12188,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           status: transfer.status,
           createdAt: transfer.createdAt,
         })),
+        messages,
+        outsideThreads: outsideThreads.map((row) => ({
+          threadId: ThreadId.make(row.thread_id),
+          title: row.title,
+        })),
         truncated:
           subagentRows.length > THREAD_FAMILY_LINKS_LIMIT ||
-          transferRows.length > THREAD_FAMILY_LINKS_LIMIT,
+          transferRows.length > THREAD_FAMILY_LINKS_LIMIT ||
+          messageRows.length > THREAD_FAMILY_LINKS_LIMIT,
       };
     }, Effect.mapError(shellSnapshotReadError));
 
