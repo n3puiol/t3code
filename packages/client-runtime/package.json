@@ -528,6 +528,10 @@
       "types": "./src/state/threadRelationships.ts",
       "default": "./src/state/threadRelationships.ts"
     },
+    "./state/agent-graph": {
+      "types": "./src/state/agentGraph.ts",
+      "default": "./src/state/agentGraph.ts"
+    },
     "./state/thread-checkpoints": {
       "types": "./src/state/threadCheckpoints.ts",
       "default": "./src/state/threadCheckpoints.ts"
