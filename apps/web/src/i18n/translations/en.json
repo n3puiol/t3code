@@ -22805,5 +22805,12 @@
   "91b64f4378f48267": "Agent Graph: Toggle",
   "82a0adf6c3897951": "Agent message",
   "93634c1ac8305950": "Another thread",
-  "f70009cf4f8ee449": [["status"], " · another thread"]
+  "f70009cf4f8ee449": [["status"], " · another thread"],
+  "355888dd870327db": "Fit to view",
+  "657126163610d645": "Agent graph. Drag to pan, scroll to zoom.",
+  "ef5edd2b47698b04": "Waiting for your answer",
+  "c81ac18afc6b9b16": ["Running ", ["command"]],
+  "a458bca4824260f9": ["Using ", ["tool"]],
+  "dd9047fb930aa026": ["Editing ", ["file"]],
+  "0ace86801fa56b73": ["Started ", ["subagent"]]
 }

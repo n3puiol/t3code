@@ -23166,5 +23166,12 @@
   "91b64f4378f48267": "Agent-Graph: Umschalten",
   "82a0adf6c3897951": "Agent-Nachricht",
   "93634c1ac8305950": "Anderer Thread",
-  "f70009cf4f8ee449": [["status"], " · anderer Thread"]
+  "f70009cf4f8ee449": [["status"], " · anderer Thread"],
+  "355888dd870327db": "An Ansicht anpassen",
+  "657126163610d645": "Agent-Graph. Zum Verschieben ziehen, zum Zoomen scrollen.",
+  "ef5edd2b47698b04": "Wartet auf deine Antwort",
+  "c81ac18afc6b9b16": ["Führt aus: ", ["command"]],
+  "a458bca4824260f9": ["Nutzt ", ["tool"]],
+  "dd9047fb930aa026": ["Bearbeitet ", ["file"]],
+  "0ace86801fa56b73": ["Gestartet: ", ["subagent"]]
 }

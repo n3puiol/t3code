@@ -23107,5 +23107,12 @@
   "91b64f4378f48267": "Grafo de agentes: Alternar",
   "82a0adf6c3897951": "Mensagem de agente",
   "93634c1ac8305950": "Outra thread",
-  "f70009cf4f8ee449": [["status"], " · outra thread"]
+  "f70009cf4f8ee449": [["status"], " · outra thread"],
+  "355888dd870327db": "Ajustar à visualização",
+  "657126163610d645": "Grafo de agentes. Arraste para mover, role para ampliar.",
+  "ef5edd2b47698b04": "Aguardando sua resposta",
+  "c81ac18afc6b9b16": ["Executando ", ["command"]],
+  "a458bca4824260f9": ["Usando ", ["tool"]],
+  "dd9047fb930aa026": ["Editando ", ["file"]],
+  "0ace86801fa56b73": ["Iniciou ", ["subagent"]]
 }

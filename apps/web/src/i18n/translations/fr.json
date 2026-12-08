@@ -23202,5 +23202,12 @@
   "91b64f4378f48267": "Graphe des agents : Basculer",
   "82a0adf6c3897951": "Message d’agent",
   "93634c1ac8305950": "Autre fil",
-  "f70009cf4f8ee449": [["status"], " · autre fil"]
+  "f70009cf4f8ee449": [["status"], " · autre fil"],
+  "355888dd870327db": "Ajuster à la vue",
+  "657126163610d645": "Graphe des agents. Faites glisser pour déplacer, faites défiler pour zoomer.",
+  "ef5edd2b47698b04": "En attente de votre réponse",
+  "c81ac18afc6b9b16": ["Exécute ", ["command"]],
+  "a458bca4824260f9": ["Utilise ", ["tool"]],
+  "dd9047fb930aa026": ["Modifie ", ["file"]],
+  "0ace86801fa56b73": ["A lancé ", ["subagent"]]
 }

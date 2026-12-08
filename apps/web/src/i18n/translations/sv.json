@@ -22940,5 +22940,12 @@
   "91b64f4378f48267": "Agentgraf: Växla",
   "82a0adf6c3897951": "Agentmeddelande",
   "93634c1ac8305950": "Annan tråd",
-  "f70009cf4f8ee449": [["status"], " · annan tråd"]
+  "f70009cf4f8ee449": [["status"], " · annan tråd"],
+  "355888dd870327db": "Anpassa till vyn",
+  "657126163610d645": "Agentgraf. Dra för att panorera, skrolla för att zooma.",
+  "ef5edd2b47698b04": "Väntar på ditt svar",
+  "c81ac18afc6b9b16": ["Kör ", ["command"]],
+  "a458bca4824260f9": ["Använder ", ["tool"]],
+  "dd9047fb930aa026": ["Redigerar ", ["file"]],
+  "0ace86801fa56b73": ["Startade ", ["subagent"]]
 }
