@@ -1,3 +1,4 @@
+import { createAgentGraphAtoms } from "@t3tools/client-runtime/state/agent-graph";
 import { createChildThreadApprovalsAtom } from "@t3tools/client-runtime/state/thread-requests";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -29,6 +30,10 @@ import { environmentPresentations } from "./presentation";
 export const threadFamilies = createThreadFamilyAtoms(
   connectionAtomRuntime,
   environmentShell.stateAtom,
+);
+export const agentGraphs = createAgentGraphAtoms(
+  connectionAtomRuntime,
+  threadFamilies.snapshotAtom,
 );
 export const olderSettledThreads = createOlderSettledThreadAtoms(
   connectionAtomRuntime,

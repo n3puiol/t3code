@@ -49,6 +49,11 @@ const FilePreviewPanel = lazy(() => import("../files/FilePreviewPanel"));
 const PullRequestDetailPanel = lazy(() => trackRequiredChunkLoad(loadPullRequestDetailPanel));
 const IssueDetailPanel = lazy(() => trackRequiredChunkLoad(loadIssueDetailPanel));
 const ThreadPullRequestsPanel = lazy(() => trackRequiredChunkLoad(loadThreadPullRequestsPanel));
+const AgentGraphPanel = lazy(() =>
+  trackRequiredChunkLoad(() =>
+    import("../agentGraph/AgentGraphPanel").then((module) => ({ default: module.AgentGraphPanel })),
+  ),
+);
 
 type RightPanelTerminalProps = Omit<
   PersistentThreadTerminalPanelProps,
@@ -253,6 +258,12 @@ export function RightPanelSurfaceContent(props: {
       return (
         <Suspense fallback={null}>
           <ThreadPullRequestsPanel threadRef={threadRef} />
+        </Suspense>
+      );
+    case "agent-graph":
+      return (
+        <Suspense fallback={null}>
+          <AgentGraphPanel threadRef={threadRef} />
         </Suspense>
       );
     case "thread":

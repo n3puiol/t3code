@@ -76,6 +76,7 @@ import {
   MessageSquareDashedIcon,
   LinkIcon,
   MessageSquareIcon,
+  NetworkIcon,
   PaletteIcon,
   RotateCcwIcon,
   SettingsIcon,
@@ -1701,6 +1702,21 @@ function OpenCommandPaletteDialog(props: {
       icon: <PullRequestGlyph.link className={ITEM_ICON_CLASS} />,
       run: async () => {
         useRightPanelStore.getState().open(threadRef, "pull-requests");
+      },
+    });
+  }
+
+  if (activeThread) {
+    const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
+    actionItems.push({
+      kind: "action",
+      value: "action:show-agent-graph",
+      searchTerms: ["agents", "graph", "subagents", "forks", "lineage", "family"],
+      title: gt`Show agent graph`,
+      icon: <NetworkIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "agentGraph.toggle",
+      run: async () => {
+        useRightPanelStore.getState().open(threadRef, "agent-graph");
       },
     });
   }

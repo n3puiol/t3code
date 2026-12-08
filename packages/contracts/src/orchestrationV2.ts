@@ -4540,6 +4540,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getArchivedShellSnapshot: "orchestration.getArchivedShellSnapshot",
   getThreadFamily: "orchestration.getThreadFamily",
   getThreadTitles: "orchestration.getThreadTitles",
+  getThreadFamilyLinks: "orchestration.getThreadFamilyLinks",
   getThreadLinkMetadata: "orchestration.getThreadLinkMetadata",
   getWorktreeThreadIds: "orchestration.getWorktreeThreadIds",
   getOlderSettledThreads: "orchestration.getOlderSettledThreads",
@@ -4752,6 +4753,89 @@ export const OrchestrationV2GetThreadTitlesInput = Schema.Struct({
 
 /** Titles of the requested threads that exist, archived ones included. Deleted and unknown ids are absent. */
 export const OrchestrationV2ThreadTitles = Schema.Record(ThreadId, Schema.String);
+
+export const OrchestrationV2GetThreadFamilyLinksInput = Schema.Struct({
+  threadId: ThreadId,
+});
+export type OrchestrationV2GetThreadFamilyLinksInput =
+  typeof OrchestrationV2GetThreadFamilyLinksInput.Type;
+
+/** A family subagent: provider-native, a task run in a linked environment, or one a thread mirrors. */
+export const OrchestrationV2ThreadFamilyLinkSubagent = Schema.Struct({
+  id: NodeId,
+  threadId: ThreadId,
+  parentNodeId: NodeId,
+  driver: ProviderDriverKind,
+  title: Schema.NullOr(Schema.String),
+  model: Schema.NullOr(Schema.String),
+  status: OrchestrationV2Subagent.fields.status,
+  /** The thread that mirrors this subagent; its own status stays idle, so this record's status stands for it. */
+  childThreadId: Schema.optional(ThreadId),
+  /** A short line on what the subagent is doing, such as the command it runs. */
+  progress: Schema.optional(Schema.String),
+  remoteChild: Schema.optional(
+    Schema.Struct({
+      environmentId: EnvironmentId,
+      threadId: ThreadId,
+      label: Schema.String,
+      title: Schema.optional(Schema.String),
+    }),
+  ),
+  startedAt: Schema.NullOr(Schema.DateTimeUtc),
+});
+export type OrchestrationV2ThreadFamilyLinkSubagent =
+  typeof OrchestrationV2ThreadFamilyLinkSubagent.Type;
+
+/** Lineage already names forks and subagent spawns, so only these transfers are links. */
+export const OrchestrationV2ThreadFamilyLinkTransfer = Schema.Struct({
+  type: Schema.Literals(["provider_handoff", "merge_back", "subagent_result"]),
+  sourceThreadId: ThreadId,
+  targetThreadId: ThreadId,
+});
+export type OrchestrationV2ThreadFamilyLinkTransfer =
+  typeof OrchestrationV2ThreadFamilyLinkTransfer.Type;
+
+/** The messages one thread's agent sent another (`t3_thread_send`), counted per pair. */
+export const OrchestrationV2ThreadFamilyLinkMessages = Schema.Struct({
+  senderThreadId: ThreadId,
+  targetThreadId: ThreadId,
+  count: NonNegativeInt,
+});
+export type OrchestrationV2ThreadFamilyLinkMessages =
+  typeof OrchestrationV2ThreadFamilyLinkMessages.Type;
+
+/** A thread's latest step, cut to one short line: a command, tool, edited file, thought or reply. */
+export const OrchestrationV2ThreadFamilyLinkActivity = Schema.Struct({
+  threadId: ThreadId,
+  type: Schema.Literals([
+    "command_execution",
+    "dynamic_tool",
+    "file_change",
+    "reasoning",
+    "assistant_message",
+    "subagent",
+  ]),
+  text: Schema.String,
+});
+export type OrchestrationV2ThreadFamilyLinkActivity =
+  typeof OrchestrationV2ThreadFamilyLinkActivity.Type;
+
+/**
+ * What `getThreadFamily`'s shells cannot show about a family, newest first: its subagents, context
+ * transfers touching an active member, agent messages into or out of the family, and each member's
+ * latest step. `rootThreadId` names the family of any thread, archived ones included.
+ * `outsideThreads` titles the message ends outside the family. `truncated` when a list hit its cap.
+ */
+export const OrchestrationV2ThreadFamilyLinks = Schema.Struct({
+  rootThreadId: Schema.NullOr(ThreadId),
+  subagents: Schema.Array(OrchestrationV2ThreadFamilyLinkSubagent),
+  transfers: Schema.Array(OrchestrationV2ThreadFamilyLinkTransfer),
+  messages: Schema.Array(OrchestrationV2ThreadFamilyLinkMessages),
+  outsideThreads: Schema.Array(Schema.Struct({ threadId: ThreadId, title: Schema.String })),
+  activities: Schema.Array(OrchestrationV2ThreadFamilyLinkActivity),
+  truncated: Schema.Boolean,
+});
+export type OrchestrationV2ThreadFamilyLinks = typeof OrchestrationV2ThreadFamilyLinks.Type;
 
 export const OrchestrationV2ThreadLinkMetadata = Schema.Struct({
   title: Schema.String,
@@ -5351,6 +5435,10 @@ export const OrchestrationV2RpcSchemas = {
   getThreadTitles: {
     input: OrchestrationV2GetThreadTitlesInput,
     output: OrchestrationV2ThreadTitles,
+  },
+  getThreadFamilyLinks: {
+    input: OrchestrationV2GetThreadFamilyLinksInput,
+    output: OrchestrationV2ThreadFamilyLinks,
   },
   getThreadLinkMetadata: {
     input: OrchestrationV2GetThreadTitlesInput,

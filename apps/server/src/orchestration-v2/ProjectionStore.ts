@@ -15,6 +15,11 @@ import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2M
 import { truncatedCommandNotificationPrefix } from "@t3tools/shared/toolActivity";
 import type {
   OrchestrationV2ThreadLinkMetadata,
+  OrchestrationV2ThreadFamilyLinks,
+  OrchestrationV2ThreadFamilyLinkMessages,
+  OrchestrationV2ThreadFamilyLinkActivity,
+  OrchestrationV2ThreadFamilyLinkSubagent,
+  OrchestrationV2ThreadFamilyLinkTransfer,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
   OrchestrationV2ThreadHistoryPage,
@@ -116,6 +121,7 @@ import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { TURN_FOLD_CLASSIFICATION_TEXT_MAX_CHARS } from "@t3tools/shared/turnFoldReplies";
 import { threadHtmlRenderAttachmentIds } from "../attachmentStore.ts";
 import { DELEGATED_TASK_MESSAGE_CONDITION } from "./delegatedTaskMessage.ts";
+import { AGENT_SENT_MESSAGE_CONDITION, AGENT_SENT_MESSAGE_SENDER } from "./agentSentMessage.ts";
 import {
   DEFERRED_COMMAND_MESSAGE_CONDITION,
   JAVASCRIPT_TRIM_WHITESPACE,
@@ -823,6 +829,9 @@ export interface ProjectionStoreV2Shape {
   readonly getThreadTitles: (
     threadIds: ReadonlyArray<ThreadId>,
   ) => Effect.Effect<Record<ThreadId, string>, ProjectionStoreV2Error>;
+  readonly getThreadFamilyLinks: (
+    threadId: ThreadId,
+  ) => Effect.Effect<OrchestrationV2ThreadFamilyLinks, ProjectionStoreV2Error>;
   readonly getThreadWorktreePaths: (options?: {
     readonly includeArchived?: boolean;
   }) => Effect.Effect<
@@ -1708,6 +1717,12 @@ function nullableStringField(payload: Record<string, unknown>, field: string): s
 function booleanInt(value: boolean): 0 | 1 {
   return value ? 1 : 0;
 }
+
+/** Per list, so a family's links stay within the wire budget. */
+const THREAD_FAMILY_LINKS_LIMIT = 300;
+const THREAD_FAMILY_ACTIVITY_TEXT_LIMIT = 160;
+const THREAD_FAMILY_ACTIVITY_TYPES =
+  "'command_execution', 'dynamic_tool', 'file_change', 'reasoning', 'assistant_message', 'subagent'";
 
 const decodeRows =
   <A, E>(decode: (json: string) => Effect.Effect<A, E>, threadId: ThreadId) =>
@@ -12048,6 +12063,176 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       return Object.fromEntries(rows.map((row) => [row.thread_id, row.title]));
     }, Effect.mapError(shellSnapshotReadError));
 
+    const getThreadFamilyLinks = Effect.fn("ProjectionStore.getThreadFamilyLinks")(function* (
+      threadId: ThreadId,
+    ) {
+      // Like the family read, a deleted thread still names its root.
+      const roots = yield* sql<{ readonly root_thread_id: string | null }>`
+        SELECT CASE WHEN json_valid(payload_json)
+          THEN json_extract(payload_json, '$.lineage.rootThreadId') END AS root_thread_id
+        FROM orchestration_v2_projection_threads
+        WHERE thread_id = ${threadId}
+      `;
+      const root = roots[0]?.root_thread_id ?? null;
+      if (root === null) {
+        return {
+          rootThreadId: null,
+          subagents: [],
+          transfers: [],
+          messages: [],
+          outsideThreads: [],
+          activities: [],
+          truncated: false,
+        };
+      }
+      // The same expression as orchestration_v2_projection_threads_root_thread_idx.
+      const familyIds = sql`
+        SELECT thread_id FROM orchestration_v2_projection_threads
+        WHERE CASE WHEN json_valid(payload_json)
+            THEN json_extract(payload_json, '$.lineage.rootThreadId') END = ${root}
+          AND deleted_at IS NULL
+          AND archived_at IS NULL
+      `;
+      const sender = sql.literal(AGENT_SENT_MESSAGE_SENDER);
+      const [subagentRows, transferRows, messageRows, activityRows] = yield* Effect.all([
+        sql<PayloadRow>`
+          SELECT payload_json FROM orchestration_v2_projection_subagents
+          WHERE thread_id IN (${familyIds})
+          ORDER BY COALESCE(started_at, updated_at) DESC, subagent_id DESC
+          LIMIT ${THREAD_FAMILY_LINKS_LIMIT + 1}
+        `,
+        sql<{
+          readonly type: OrchestrationV2ThreadFamilyLinkTransfer["type"];
+          readonly source_thread_id: string;
+          readonly target_thread_id: string;
+        }>`
+          SELECT type, source_thread_id, target_thread_id
+          FROM orchestration_v2_projection_context_transfers
+          WHERE (source_thread_id IN (${familyIds}) OR target_thread_id IN (${familyIds}))
+            AND type IN ('provider_handoff', 'merge_back', 'subagent_result')
+            AND source_thread_id != target_thread_id
+          GROUP BY type, source_thread_id, target_thread_id
+          ORDER BY MAX(rowid) DESC
+          LIMIT ${THREAD_FAMILY_LINKS_LIMIT + 1}
+        `,
+        sql<{
+          readonly sender_thread_id: string;
+          readonly target_thread_id: string;
+          readonly message_count: number;
+        }>`
+          SELECT ${sender} AS sender_thread_id, thread_id AS target_thread_id,
+            COUNT(*) AS message_count
+          FROM orchestration_v2_projection_messages
+          WHERE ${sql.literal(AGENT_SENT_MESSAGE_CONDITION)}
+            AND (thread_id IN (${familyIds}) OR ${sender} IN (${familyIds}))
+            AND ${sender} != thread_id
+          GROUP BY ${sender}, thread_id
+          ORDER BY MAX(created_at) DESC
+          LIMIT ${THREAD_FAMILY_LINKS_LIMIT + 1}
+        `,
+        // Each thread's latest step through the (thread_id, ordinal) index, reading only the one
+        // short field a step shows, so command output and diffs never leave the database.
+        sql<{
+          readonly thread_id: string;
+          readonly type: OrchestrationV2ThreadFamilyLinkActivity["type"];
+          readonly text: string | null;
+        }>`
+          SELECT thread_id, type,
+            substr(CASE type
+              WHEN 'command_execution' THEN json_extract(payload_json, '$.input')
+              WHEN 'dynamic_tool' THEN COALESCE(json_extract(payload_json, '$.title'),
+                json_extract(payload_json, '$.toolName'))
+              WHEN 'file_change' THEN json_extract(payload_json, '$.fileName')
+              WHEN 'subagent' THEN json_extract(payload_json, '$.title')
+              ELSE json_extract(payload_json, '$.text')
+            END, 1, ${THREAD_FAMILY_ACTIVITY_TEXT_LIMIT}) AS text
+          FROM orchestration_v2_projection_turn_items
+          WHERE turn_item_id IN (
+            SELECT (
+              SELECT item.turn_item_id FROM orchestration_v2_projection_turn_items AS item
+              WHERE item.thread_id = family.thread_id
+                AND item.type IN (${sql.literal(THREAD_FAMILY_ACTIVITY_TYPES)})
+              ORDER BY item.ordinal DESC
+              LIMIT 1
+            )
+            FROM (${familyIds}) AS family
+            LIMIT ${THREAD_FAMILY_LINKS_LIMIT}
+          )
+        `,
+      ]);
+      const messages = messageRows
+        .slice(0, THREAD_FAMILY_LINKS_LIMIT)
+        .map((row): OrchestrationV2ThreadFamilyLinkMessages => ({
+          senderThreadId: ThreadId.make(row.sender_thread_id),
+          targetThreadId: ThreadId.make(row.target_thread_id),
+          count: row.message_count,
+        }));
+      const messageEnds = [
+        ...new Set(messages.flatMap((link) => [link.senderThreadId, link.targetThreadId])),
+      ];
+      // Titles of the ends outside the family; deleted and archived threads drop out with them.
+      const outsideThreads =
+        messageEnds.length === 0
+          ? []
+          : yield* sql<{ readonly thread_id: string; readonly title: string }>`
+              SELECT thread_id, title FROM orchestration_v2_projection_threads
+              WHERE thread_id IN ${sql.in(messageEnds)}
+                AND thread_id NOT IN (${familyIds})
+                AND deleted_at IS NULL
+                AND archived_at IS NULL
+            `;
+      const subagents = yield* decodeRows(
+        decodeSubagentPayload,
+        threadId,
+      )(subagentRows.slice(0, THREAD_FAMILY_LINKS_LIMIT));
+      return {
+        rootThreadId: ThreadId.make(root),
+        subagents: subagents.map((subagent): OrchestrationV2ThreadFamilyLinkSubagent => ({
+          id: subagent.id,
+          threadId: subagent.threadId,
+          parentNodeId: subagent.parentNodeId,
+          driver: subagent.driver,
+          title: subagent.title,
+          model: subagent.executedModel ?? subagent.model,
+          status: subagent.status,
+          ...(subagent.childThreadId === null ? {} : { childThreadId: subagent.childThreadId }),
+          ...(subagent.progress === undefined ? {} : { progress: subagent.progress }),
+          ...(subagent.remoteChild === undefined
+            ? {}
+            : {
+                remoteChild: {
+                  environmentId: subagent.remoteChild.environmentId,
+                  threadId: subagent.remoteChild.threadId,
+                  label: subagent.remoteChild.label,
+                  ...(subagent.remoteChild.title === undefined
+                    ? {}
+                    : { title: subagent.remoteChild.title }),
+                },
+              }),
+          startedAt: subagent.startedAt,
+        })),
+        transfers: transferRows.slice(0, THREAD_FAMILY_LINKS_LIMIT).map((row) => ({
+          type: row.type,
+          sourceThreadId: ThreadId.make(row.source_thread_id),
+          targetThreadId: ThreadId.make(row.target_thread_id),
+        })),
+        messages,
+        outsideThreads: outsideThreads.map((row) => ({
+          threadId: ThreadId.make(row.thread_id),
+          title: row.title,
+        })),
+        activities: activityRows.flatMap((row): OrchestrationV2ThreadFamilyLinkActivity[] =>
+          row.text === null || row.text.trim().length === 0
+            ? []
+            : [{ threadId: ThreadId.make(row.thread_id), type: row.type, text: row.text }],
+        ),
+        truncated:
+          subagentRows.length > THREAD_FAMILY_LINKS_LIMIT ||
+          transferRows.length > THREAD_FAMILY_LINKS_LIMIT ||
+          messageRows.length > THREAD_FAMILY_LINKS_LIMIT,
+      };
+    }, Effect.mapError(shellSnapshotReadError));
+
     const findGuestShareThreadId = Effect.fn("ProjectionStore.findGuestShareThreadId")(function* (
       shareId: GuestShareId,
     ) {
@@ -12221,6 +12406,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getSettlementCandidates: readOnReader(getSettlementCandidates),
       getThreadsWithPullRequests: readOnReader(getThreadsWithPullRequests),
       getThreadTitles: readOnReader(getThreadTitles),
+      getThreadFamilyLinks: readOnReader(getThreadFamilyLinks),
       getThreadLinkMetadata: readOnReader(getThreadLinkMetadata),
       getThreadWorktreePaths: readOnReader(getThreadWorktreePaths),
       getOpenRemoteDelegatedTasks: getOpenRemoteDelegatedTasks.pipe(NodeSqliteClient.readOnly),
