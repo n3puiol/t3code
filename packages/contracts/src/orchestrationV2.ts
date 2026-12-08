@@ -4760,12 +4760,11 @@ export const OrchestrationV2GetThreadFamilyLinksInput = Schema.Struct({
 export type OrchestrationV2GetThreadFamilyLinksInput =
   typeof OrchestrationV2GetThreadFamilyLinksInput.Type;
 
-/** A family subagent with no child thread here: provider-native, or a task run in a linked environment. */
+/** A family subagent: provider-native, a task run in a linked environment, or one a thread mirrors. */
 export const OrchestrationV2ThreadFamilyLinkSubagent = Schema.Struct({
   id: NodeId,
   threadId: ThreadId,
   parentNodeId: NodeId,
-  origin: OrchestrationV2Subagent.fields.origin,
   driver: ProviderDriverKind,
   title: Schema.NullOr(Schema.String),
   model: Schema.NullOr(Schema.String),
@@ -4782,20 +4781,16 @@ export const OrchestrationV2ThreadFamilyLinkSubagent = Schema.Struct({
       title: Schema.optional(Schema.String),
     }),
   ),
-  workflow: Schema.optional(Schema.Literal(true)),
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
-  completedAt: Schema.NullOr(Schema.DateTimeUtc),
 });
 export type OrchestrationV2ThreadFamilyLinkSubagent =
   typeof OrchestrationV2ThreadFamilyLinkSubagent.Type;
 
+/** Lineage already names forks and subagent spawns, so only these transfers are links. */
 export const OrchestrationV2ThreadFamilyLinkTransfer = Schema.Struct({
-  id: ContextTransferId,
-  type: OrchestrationV2ContextTransferType,
+  type: Schema.Literals(["provider_handoff", "merge_back", "subagent_result"]),
   sourceThreadId: ThreadId,
   targetThreadId: ThreadId,
-  status: OrchestrationV2ContextTransfer.fields.status,
-  createdAt: Schema.DateTimeUtc,
 });
 export type OrchestrationV2ThreadFamilyLinkTransfer =
   typeof OrchestrationV2ThreadFamilyLinkTransfer.Type;
@@ -4805,7 +4800,6 @@ export const OrchestrationV2ThreadFamilyLinkMessages = Schema.Struct({
   senderThreadId: ThreadId,
   targetThreadId: ThreadId,
   count: NonNegativeInt,
-  latestAt: Schema.DateTimeUtc,
 });
 export type OrchestrationV2ThreadFamilyLinkMessages =
   typeof OrchestrationV2ThreadFamilyLinkMessages.Type;
@@ -4821,17 +4815,15 @@ export const OrchestrationV2ThreadFamilyLinkActivity = Schema.Struct({
     "assistant_message",
     "subagent",
   ]),
-  status: Schema.String,
   text: Schema.String,
-  updatedAt: Schema.DateTimeUtc,
 });
 export type OrchestrationV2ThreadFamilyLinkActivity =
   typeof OrchestrationV2ThreadFamilyLinkActivity.Type;
 
 /**
- * What `getThreadFamily`'s shells cannot show about a family, newest first: subagents without a
- * child thread here, context transfers touching an active member other than forks and subagent
- * spawns, which lineage already names, and agent messages into or out of the family.
+ * What `getThreadFamily`'s shells cannot show about a family, newest first: its subagents, context
+ * transfers touching an active member, agent messages into or out of the family, and each member's
+ * latest step. `rootThreadId` names the family of any thread, archived ones included.
  * `outsideThreads` titles the message ends outside the family. `truncated` when a list hit its cap.
  */
 export const OrchestrationV2ThreadFamilyLinks = Schema.Struct({
@@ -4840,8 +4832,7 @@ export const OrchestrationV2ThreadFamilyLinks = Schema.Struct({
   transfers: Schema.Array(OrchestrationV2ThreadFamilyLinkTransfer),
   messages: Schema.Array(OrchestrationV2ThreadFamilyLinkMessages),
   outsideThreads: Schema.Array(Schema.Struct({ threadId: ThreadId, title: Schema.String })),
-  /** Absent from older servers. */
-  activities: Schema.optional(Schema.Array(OrchestrationV2ThreadFamilyLinkActivity)),
+  activities: Schema.Array(OrchestrationV2ThreadFamilyLinkActivity),
   truncated: Schema.Boolean,
 });
 export type OrchestrationV2ThreadFamilyLinks = typeof OrchestrationV2ThreadFamilyLinks.Type;

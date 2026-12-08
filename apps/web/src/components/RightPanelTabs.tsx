@@ -653,7 +653,7 @@ function surfaceTitle(
     case "pull-requests":
       return resolve(msg("Linked items"));
     case "agent-graph":
-      return resolve(msg({ context: "panel tab, the graph of a thread's agents" })`Agents`);
+      return resolve(msg`Agents`);
     case "issue":
       // A git host numbers its issues; a tracker with keys of its own, such as Linear, names them.
       return /^\d+$/.test(surface.key) ? `#${surface.key}` : surface.key;

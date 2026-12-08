@@ -1,25 +1,17 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
-  ContextTransferId,
   NodeId,
   ProviderDriverKind,
   RunId,
   ThreadId,
+  type OrchestrationV2ThreadFamilyLinks,
   type OrchestrationV2ThreadFamilyLinkSubagent,
-  type OrchestrationV2ThreadFamilyLinkTransfer,
   type OrchestrationV2ThreadShell,
   EnvironmentId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
-import {
-  AGENT_GRAPH_NODE_HEIGHT,
-  AGENT_GRAPH_NODE_WIDTH,
-  agentGraphNodeActivity,
-  agentGraphThreadStatus,
-  buildAgentGraph,
-  layoutAgentGraph,
-} from "./agentGraph.ts";
+import { agentGraphNodeActivity, agentGraphThreadStatus, buildAgentGraph } from "./agentGraph.ts";
 import { v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 
 const root = ThreadId.make("root");
@@ -50,7 +42,6 @@ function subagent(
   input: {
     parentNodeId?: string;
     remote?: boolean;
-    startedSecond?: number;
     childThreadId?: string;
     progress?: string;
   } = {},
@@ -59,7 +50,6 @@ function subagent(
     id: NodeId.make(id),
     threadId: ThreadId.make(threadId),
     parentNodeId: NodeId.make(input.parentNodeId ?? `${id}:root-node`),
-    origin: input.remote === true ? "app_owned" : "provider_native",
     driver: ProviderDriverKind.make("claudeAgent"),
     title: id,
     model: null,
@@ -77,36 +67,20 @@ function subagent(
           },
         }
       : {}),
-    startedAt: at(input.startedSecond ?? 30),
-    completedAt: null,
+    startedAt: at(30),
   };
 }
 
-function transfer(
-  id: string,
-  type: OrchestrationV2ThreadFamilyLinkTransfer["type"],
-  source: string,
-  target: string,
-  status: OrchestrationV2ThreadFamilyLinkTransfer["status"] = "consumed",
-): OrchestrationV2ThreadFamilyLinkTransfer {
-  return {
-    id: ContextTransferId.make(id),
-    type,
-    sourceThreadId: ThreadId.make(source),
-    targetThreadId: ThreadId.make(target),
-    status,
-    createdAt: at(40),
-  };
-}
-
-function message(sender: string, target: string, count: number) {
-  return {
-    senderThreadId: ThreadId.make(sender),
-    targetThreadId: ThreadId.make(target),
-    count,
-    latestAt: at(45),
-  };
-}
+const links = (input: Partial<OrchestrationV2ThreadFamilyLinks>) => ({
+  rootThreadId: root,
+  subagents: [],
+  transfers: [],
+  messages: [],
+  outsideThreads: [],
+  activities: [],
+  truncated: false,
+  ...input,
+});
 
 const family = [
   thread("root", 0),
@@ -124,27 +98,35 @@ describe("buildAgentGraph", () => {
     const graph = buildAgentGraph({
       rootThreadId: root,
       threads: family,
-      links: {
-        rootThreadId: root,
+      links: links({
         subagents: [
           subagent("native", "child"),
           subagent("nested", "child", { parentNodeId: "native" }),
           subagent("remote", "root", { remote: true }),
           subagent("lost", "archived"),
+          // Its launcher has no node, so it gets none either, rather than one with no parent.
+          subagent("lost-nested", "archived", { parentNodeId: "lost" }),
         ],
         transfers: [
-          transfer("merge:new", "merge_back", "fork", "root", "pending"),
-          transfer("merge:old", "merge_back", "fork", "root", "consumed"),
-          transfer("handoff:lost", "provider_handoff", "archived", "root"),
+          { type: "merge_back", sourceThreadId: ThreadId.make("fork"), targetThreadId: root },
+          {
+            type: "provider_handoff",
+            sourceThreadId: ThreadId.make("archived"),
+            targetThreadId: root,
+          },
         ],
         messages: [
-          message("outside", "child", 2),
+          {
+            senderThreadId: ThreadId.make("outside"),
+            targetThreadId: ThreadId.make("child"),
+            count: 2,
+          },
           // Its sender is archived, so it has no node to start from.
-          message("archived", "root", 1),
+          { senderThreadId: ThreadId.make("archived"), targetThreadId: root, count: 1 },
         ],
         outsideThreads: [{ threadId: ThreadId.make("outside"), title: "Review the API" }],
         truncated: true,
-      },
+      }),
     });
 
     expect(
@@ -161,133 +143,55 @@ describe("buildAgentGraph", () => {
       "subagent:remote": ["remote", "thread:root"],
       "thread:outside": ["outside", null],
     });
-    expect(graph.edges.map((edge) => [edge.kind, edge.to, edge.tree, edge.status])).toEqual([
-      ["subagent", "thread:child", true, "idle"],
-      ["fork", "thread:fork", true, "idle"],
-      ["side_chat", "thread:side", true, "idle"],
-      ["native", "subagent:native", true, "running"],
-      ["native", "subagent:nested", true, "running"],
-      ["remote", "subagent:remote", true, "running"],
-      ["merge_back", "thread:root", false, "pending"],
-      ["message", "thread:child", false, null],
+    expect(graph.edges.map((edge) => [edge.kind, edge.to, edge.tree])).toEqual([
+      ["subagent", "thread:child", true],
+      ["fork", "thread:fork", true],
+      ["side_chat", "thread:side", true],
+      ["native", "subagent:native", true],
+      ["native", "subagent:nested", true],
+      ["remote", "subagent:remote", true],
+      ["merge_back", "thread:root", false],
+      ["message", "thread:child", false],
     ]);
     expect(graph.edges.find((edge) => edge.kind === "message")?.count).toBe(2);
     expect(graph.truncated).toBe(true);
   });
 
   it("lets a mirrored provider subagent's record speak for its never-running thread", () => {
+    const mirror = subagent("mirror", "root", {
+      childThreadId: "child",
+      progress: "Running  vp test",
+    });
     const graph = buildAgentGraph({
       rootThreadId: root,
       threads: family,
-      links: {
-        rootThreadId: root,
-        subagents: [
-          subagent("mirror", "root", { childThreadId: "child", progress: "Running  vp test" }),
-        ],
-        transfers: [],
-        messages: [],
-        outsideThreads: [],
-        truncated: false,
-      },
+      links: links({ subagents: [mirror] }),
     });
     const child = graph.nodes.find((node) => node.key === "thread:child")!;
-    const stepped = buildAgentGraph({
-      rootThreadId: root,
-      threads: family,
-      links: {
-        rootThreadId: root,
-        subagents: [subagent("mirror", "root", { childThreadId: "child", progress: "Running" })],
-        transfers: [],
-        messages: [],
-        outsideThreads: [],
-        truncated: false,
-        activities: [
-          {
-            threadId: ThreadId.make("child"),
-            type: "dynamic_tool",
-            status: "running",
-            text: "mcp__t3-code__pull_request_read",
-            updatedAt: at(50),
-          },
-        ],
-      },
-    });
-    // Its own latest step says more than the provider's progress line.
-    expect(
-      agentGraphNodeActivity(stepped.nodes.find((node) => node.key === "thread:child")!),
-    ).toEqual({ kind: "tool", subject: "pull_request_read" });
     expect(graph.nodes.some((node) => node.key === "subagent:mirror")).toBe(false);
     expect(child.kind === "thread" && agentGraphThreadStatus(child.thread, child.subagent)).toBe(
       "running",
     );
     expect(agentGraphNodeActivity(child)).toEqual({ kind: "text", text: "Running vp test" });
     expect(graph.live).toBe(true);
-  });
-});
 
-describe("layoutAgentGraph", () => {
-  it("centres parents over age-ordered children without overlaps, and cross edges never move nodes", () => {
-    const links = {
+    // Its own latest step says more than the provider's progress line.
+    const stepped = buildAgentGraph({
       rootThreadId: root,
-      subagents: [subagent("late", "root", { startedSecond: 50 })],
-      transfers: [transfer("merge", "merge_back", "fork", "root")],
-      messages: [],
-      outsideThreads: [],
-      truncated: false,
-    };
-    const layout = layoutAgentGraph(
-      buildAgentGraph({ rootThreadId: root, threads: family, links }),
-    );
-    const position = new Map(layout.nodes.map((node) => [node.node.key, node]));
-    const rootChildren = ["thread:child", "thread:fork", "thread:side", "subagent:late"].map(
-      (key) => position.get(key)!,
-    );
-
-    expect(rootChildren.map((node) => node.x)).toEqual(
-      rootChildren.map((node) => node.x).toSorted((left, right) => left - right),
-    );
-    expect(position.get("thread:root")!.x).toBe(
-      (rootChildren[0]!.x + rootChildren[rootChildren.length - 1]!.x) / 2,
-    );
-    expect(rootChildren.every((node) => node.y > position.get("thread:root")!.y)).toBe(true);
-    for (const left of layout.nodes) {
-      for (const right of layout.nodes) {
-        if (left === right || left.y !== right.y) continue;
-        expect(Math.abs(left.x - right.x)).toBeGreaterThanOrEqual(AGENT_GRAPH_NODE_WIDTH);
-      }
-    }
-    expect(
-      layout.nodes.every(
-        (node) =>
-          node.x + AGENT_GRAPH_NODE_WIDTH <= layout.width &&
-          node.y + AGENT_GRAPH_NODE_HEIGHT <= layout.height,
-      ),
-    ).toBe(true);
-    // The fork's merge back reaches its own parent, so it follows their tree edge back up.
-    const mergeBack = layout.edges.find((edge) => !edge.edge.tree)!;
-    expect(mergeBack.towardStart).toBe(true);
-    expect(mergeBack.path).toBe(
-      layout.edges.find((edge) => edge.edge.tree && edge.edge.to === "thread:fork")!.path,
-    );
-    // Its arrowhead sits on the straight run into the parent, ending where the shared path starts.
-    expect(mergeBack.head.endsWith(mergeBack.path.split(" V ")[0]!.replace("M", "L"))).toBe(true);
-
-    // A message along the same pair fans out beside the merge back instead of hiding it.
-    const both = layoutAgentGraph(
-      buildAgentGraph({
-        rootThreadId: root,
-        threads: family,
-        links: { ...links, messages: [message("root", "fork", 1)] },
+      threads: family,
+      links: links({
+        subagents: [mirror],
+        activities: [
+          {
+            threadId: ThreadId.make("child"),
+            type: "dynamic_tool",
+            text: "mcp__t3-code__pull_request_read",
+          },
+        ],
       }),
-    );
-    const [first, second] = both.edges.filter((edge) => !edge.edge.tree);
-    expect(first!.path).not.toBe(second!.path);
-
-    const withoutTransfers = layoutAgentGraph(
-      buildAgentGraph({ rootThreadId: root, threads: family, links: { ...links, transfers: [] } }),
-    );
-    expect(withoutTransfers.nodes.map(({ node, x, y }) => [node.key, x, y])).toEqual(
-      layout.nodes.map(({ node, x, y }) => [node.key, x, y]),
-    );
+    });
+    expect(
+      agentGraphNodeActivity(stepped.nodes.find((node) => node.key === "thread:child")!),
+    ).toEqual({ kind: "tool", subject: "pull_request_read" });
   });
 });

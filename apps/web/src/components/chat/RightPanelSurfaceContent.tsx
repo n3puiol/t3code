@@ -33,7 +33,6 @@ import { pullRequestPanelContext } from "../pullRequest/pullRequestDetail.logic"
 import { PullRequestDetailGhost } from "../pullRequest/PullRequestGhosts";
 import { PullRequestsUnavailableState } from "../pullRequest/PullRequestsUnavailableState";
 import {
-  loadAgentGraphPanel,
   loadIssueDetailPanel,
   loadPullRequestDetailPanel,
   loadThreadPullRequestsPanel,
@@ -50,7 +49,11 @@ const FilePreviewPanel = lazy(() => import("../files/FilePreviewPanel"));
 const PullRequestDetailPanel = lazy(() => trackRequiredChunkLoad(loadPullRequestDetailPanel));
 const IssueDetailPanel = lazy(() => trackRequiredChunkLoad(loadIssueDetailPanel));
 const ThreadPullRequestsPanel = lazy(() => trackRequiredChunkLoad(loadThreadPullRequestsPanel));
-const AgentGraphPanel = lazy(() => trackRequiredChunkLoad(loadAgentGraphPanel));
+const AgentGraphPanel = lazy(() =>
+  trackRequiredChunkLoad(() =>
+    import("../agentGraph/AgentGraphPanel").then((module) => ({ default: module.AgentGraphPanel })),
+  ),
+);
 
 type RightPanelTerminalProps = Omit<
   PersistentThreadTerminalPanelProps,

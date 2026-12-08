@@ -94,7 +94,6 @@ export type RightPanelSurface =
       detailTab?: PullRequestDetailTab;
     }
   | { id: "pull-requests"; kind: "pull-requests" }
-  /** The open thread's family of agents: subagents, forks, side chats and their links. */
   | { id: "agent-graph"; kind: "agent-graph" }
   /**
    * An issue opened in the issues list's shared panel, or beside a thread. Like `pull-request`,

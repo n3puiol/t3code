@@ -16,11 +16,6 @@ export const loadThreadPullRequestsPanel = () =>
     default: module.ThreadPullRequestsPanel,
   }));
 
-export const loadAgentGraphPanel = () =>
-  import("../agentGraph/AgentGraphPanel").then((module) => ({
-    default: module.AgentGraphPanel,
-  }));
-
 export function preloadPullRequestDetailPanel(): void {
   preloadChunk(loadPullRequestDetailPanel);
 }
@@ -43,9 +38,6 @@ export function preloadRightPanelSurface(kind: RightPanelSurface["kind"]): void 
       return;
     case "pull-requests":
       preloadThreadPullRequestsPanel();
-      return;
-    case "agent-graph":
-      preloadChunk(loadAgentGraphPanel);
       return;
     default:
       return;

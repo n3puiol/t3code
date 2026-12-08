@@ -12081,6 +12081,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           transfers: [],
           messages: [],
           outsideThreads: [],
+          activities: [],
           truncated: false,
         };
       }
@@ -12100,28 +12101,33 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ORDER BY COALESCE(started_at, updated_at) DESC, subagent_id DESC
           LIMIT ${THREAD_FAMILY_LINKS_LIMIT + 1}
         `,
-        sql<PayloadRow>`
-          SELECT payload_json FROM orchestration_v2_projection_context_transfers
+        sql<{
+          readonly type: OrchestrationV2ThreadFamilyLinkTransfer["type"];
+          readonly source_thread_id: string;
+          readonly target_thread_id: string;
+        }>`
+          SELECT type, source_thread_id, target_thread_id
+          FROM orchestration_v2_projection_context_transfers
           WHERE (source_thread_id IN (${familyIds}) OR target_thread_id IN (${familyIds}))
-            AND type NOT IN ('fork', 'subagent_spawn')
+            AND type IN ('provider_handoff', 'merge_back', 'subagent_result')
             AND source_thread_id != target_thread_id
-          ORDER BY rowid DESC
+          GROUP BY type, source_thread_id, target_thread_id
+          ORDER BY MAX(rowid) DESC
           LIMIT ${THREAD_FAMILY_LINKS_LIMIT + 1}
         `,
         sql<{
           readonly sender_thread_id: string;
           readonly target_thread_id: string;
           readonly message_count: number;
-          readonly latest_at: string;
         }>`
           SELECT ${sender} AS sender_thread_id, thread_id AS target_thread_id,
-            COUNT(*) AS message_count, MAX(created_at) AS latest_at
+            COUNT(*) AS message_count
           FROM orchestration_v2_projection_messages
           WHERE ${sql.literal(AGENT_SENT_MESSAGE_CONDITION)}
             AND (thread_id IN (${familyIds}) OR ${sender} IN (${familyIds}))
             AND ${sender} != thread_id
           GROUP BY ${sender}, thread_id
-          ORDER BY latest_at DESC
+          ORDER BY MAX(created_at) DESC
           LIMIT ${THREAD_FAMILY_LINKS_LIMIT + 1}
         `,
         // Each thread's latest step through the (thread_id, ordinal) index, reading only the one
@@ -12129,11 +12135,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         sql<{
           readonly thread_id: string;
           readonly type: OrchestrationV2ThreadFamilyLinkActivity["type"];
-          readonly status: string;
           readonly text: string | null;
-          readonly updated_at: string;
         }>`
-          SELECT thread_id, type, status, updated_at,
+          SELECT thread_id, type,
             substr(CASE type
               WHEN 'command_execution' THEN json_extract(payload_json, '$.input')
               WHEN 'dynamic_tool' THEN COALESCE(json_extract(payload_json, '$.title'),
@@ -12162,7 +12166,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           senderThreadId: ThreadId.make(row.sender_thread_id),
           targetThreadId: ThreadId.make(row.target_thread_id),
           count: row.message_count,
-          latestAt: DateTime.makeUnsafe(row.latest_at),
         }));
       const messageEnds = [
         ...new Set(messages.flatMap((link) => [link.senderThreadId, link.targetThreadId])),
@@ -12178,23 +12181,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 AND deleted_at IS NULL
                 AND archived_at IS NULL
             `;
-      const [subagents, transfers] = yield* Effect.all([
-        decodeRows(
-          decodeSubagentPayload,
-          threadId,
-        )(subagentRows.slice(0, THREAD_FAMILY_LINKS_LIMIT)),
-        decodeRows(
-          decodeContextTransferPayload,
-          threadId,
-        )(transferRows.slice(0, THREAD_FAMILY_LINKS_LIMIT)),
-      ]);
+      const subagents = yield* decodeRows(
+        decodeSubagentPayload,
+        threadId,
+      )(subagentRows.slice(0, THREAD_FAMILY_LINKS_LIMIT));
       return {
         rootThreadId: ThreadId.make(root),
         subagents: subagents.map((subagent): OrchestrationV2ThreadFamilyLinkSubagent => ({
           id: subagent.id,
           threadId: subagent.threadId,
           parentNodeId: subagent.parentNodeId,
-          origin: subagent.origin,
           driver: subagent.driver,
           title: subagent.title,
           model: subagent.executedModel ?? subagent.model,
@@ -12213,17 +12209,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     : { title: subagent.remoteChild.title }),
                 },
               }),
-          ...(subagent.workflow === undefined ? {} : { workflow: true as const }),
           startedAt: subagent.startedAt,
-          completedAt: subagent.completedAt,
         })),
-        transfers: transfers.map((transfer): OrchestrationV2ThreadFamilyLinkTransfer => ({
-          id: transfer.id,
-          type: transfer.type,
-          sourceThreadId: transfer.sourceThreadId,
-          targetThreadId: transfer.targetThreadId,
-          status: transfer.status,
-          createdAt: transfer.createdAt,
+        transfers: transferRows.slice(0, THREAD_FAMILY_LINKS_LIMIT).map((row) => ({
+          type: row.type,
+          sourceThreadId: ThreadId.make(row.source_thread_id),
+          targetThreadId: ThreadId.make(row.target_thread_id),
         })),
         messages,
         outsideThreads: outsideThreads.map((row) => ({
@@ -12233,15 +12224,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         activities: activityRows.flatMap((row): OrchestrationV2ThreadFamilyLinkActivity[] =>
           row.text === null || row.text.trim().length === 0
             ? []
-            : [
-                {
-                  threadId: ThreadId.make(row.thread_id),
-                  type: row.type,
-                  status: row.status,
-                  text: row.text,
-                  updatedAt: DateTime.makeUnsafe(row.updated_at),
-                },
-              ],
+            : [{ threadId: ThreadId.make(row.thread_id), type: row.type, text: row.text }],
         ),
         truncated:
           subagentRows.length > THREAD_FAMILY_LINKS_LIMIT ||

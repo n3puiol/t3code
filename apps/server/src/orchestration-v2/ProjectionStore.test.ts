@@ -2062,40 +2062,19 @@ const threadFamilyLinksReadOnlyWhatShellsCannotShow = Effect.gen(function* () {
     id: string,
     input: { parentThreadId: ThreadId | null; rootThreadId: string; archived?: boolean },
   ) => {
-    const threadId = ThreadId.make(id);
+    const event: { payload: object } = recordsThreadCreated(ThreadId.make(id));
     return store.apply({
-      id: EventId.make(`event:${id}:created`),
-      type: "thread.created",
-      threadId,
-      occurredAt: now,
+      ...event,
       payload: {
-        createdBy: "user" as const,
-        creationSource: "web" as const,
-        id: threadId,
-        projectId: ProjectId.make("project:links"),
-        title: id,
-        providerInstanceId,
-        modelSelection,
-        runtimeMode: "full-access" as const,
-        interactionMode: "default" as const,
-        branch: null,
-        worktreePath: null,
-        activeProviderThreadId: null,
+        ...event.payload,
         lineage: {
           parentThreadId: input.parentThreadId,
-          relationshipToParent: input.parentThreadId === null ? null : ("subagent" as const),
+          relationshipToParent: input.parentThreadId === null ? null : "subagent",
           rootThreadId: ThreadId.make(input.rootThreadId),
         },
-        forkedFrom: null,
-        createdAt: now,
-        updatedAt: now,
         archivedAt: input.archived === true ? now : null,
-        settledOverride: null,
-        settledAt: null,
-        lastVisitedAt: null,
-        deletedAt: null,
       },
-    });
+    } as never);
   };
   const addSubagent = (
     id: string,
@@ -2235,7 +2214,13 @@ const threadFamilyLinksReadOnlyWhatShellsCannotShow = Effect.gen(function* () {
   yield* addTransfer("transfer:links:spawn", "subagent_spawn", rootId, childId);
   yield* addTransfer("transfer:links:other", "provider_handoff", otherId, otherId);
 
-  const links = yield* store.getThreadFamilyLinks(childId);
+  const trace = traceSqlStatements();
+  const links = yield* store.getThreadFamilyLinks(childId).pipe(Effect.withTracer(trace.tracer));
+  // Agent messages are read through their partial index, not a scan of every message.
+  const messagePlan = yield* queryPlan(
+    trace.statements.find((query) => query.includes("FROM orchestration_v2_projection_messages")),
+  );
+  assert.include(messagePlan.join("\n"), "orchestration_v2_projection_messages_agent_sender_idx");
   assert.equal(links.rootThreadId, rootId);
   assert.equal(links.truncated, false);
   assert.deepEqual(links.subagents.map((subagent) => subagent.id).toSorted(), [
@@ -2257,10 +2242,9 @@ const threadFamilyLinksReadOnlyWhatShellsCannotShow = Effect.gen(function* () {
       label: "vps",
     },
   );
-  assert.deepEqual(
-    links.transfers.map((transfer) => transfer.id),
-    [ContextTransferId.make("transfer:links:merge")],
-  );
+  assert.deepEqual(links.transfers, [
+    { type: "merge_back", sourceThreadId: childId, targetThreadId: rootId },
+  ]);
   assert.deepEqual(
     links.messages
       .map((link) => [link.senderThreadId, link.targetThreadId, link.count])
@@ -2277,6 +2261,7 @@ const threadFamilyLinksReadOnlyWhatShellsCannotShow = Effect.gen(function* () {
     transfers: [],
     messages: [],
     outsideThreads: [],
+    activities: [],
     truncated: false,
   });
 });

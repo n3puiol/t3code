@@ -2832,7 +2832,7 @@ export const layerWsRpc = (
             ),
           ),
         [ORCHESTRATION_V2_WS_METHODS.getThreadFamilyLinks]: (input) =>
-          threadManagement.getThreadFamilyLinks(input.threadId).pipe(
+          orchestrationEngine.getThreadFamilyLinks(input.threadId).pipe(
             Effect.mapError(
               (cause) =>
                 new OrchestrationV2GetShellSnapshotError({

@@ -1,25 +1,20 @@
-import { msg } from "gt-i18n";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   type EnvironmentId,
-  type OrchestrationV2ContextTransferType,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadFamilyLinkActivity,
   type OrchestrationV2ThreadFamilyLinks,
   type OrchestrationV2ThreadFamilyLinkSubagent,
+  type OrchestrationV2ThreadFamilyLinkTransfer,
   type OrchestrationV2ThreadShell,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
-import * as SubscriptionRef from "effect/SubscriptionRef";
 import { Atom, type AtomRegistry } from "effect/reactivity";
 
-import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import type * as EnvironmentRegistry from "../connection/registry.ts";
-import { translatableMessage } from "../errors/translatable.ts";
-import { EnvironmentRpcUnavailableError, request } from "../rpc/client.ts";
+import { getInitialServerConfig, request } from "../rpc/client.ts";
 import { arrayElementsEqual } from "./entities.ts";
 import { createEnvironmentQueryAtomFamily, selectEnvironmentQueryData } from "./runtime.ts";
 
@@ -32,7 +27,7 @@ export type AgentGraphTreeEdgeKind =
   | "remote";
 export type AgentGraphEdgeKind =
   | AgentGraphTreeEdgeKind
-  | Exclude<OrchestrationV2ContextTransferType, "fork" | "subagent_spawn">
+  | OrchestrationV2ThreadFamilyLinkTransfer["type"]
   | "message";
 
 export type AgentGraphNode =
@@ -70,7 +65,6 @@ export interface AgentGraphEdge {
   readonly to: string;
   /** Tree edges place nodes; the rest are drawn over the tree and never move it. */
   readonly tree: boolean;
-  readonly status: string | null;
   /** How many messages a `message` edge stands for. */
   readonly count?: number;
 }
@@ -188,18 +182,15 @@ export function buildAgentGraph(input: {
 }): AgentGraph {
   const nodes: AgentGraphNode[] = [];
   const edges: AgentGraphEdge[] = [];
-  const keys = new Set(input.threads.map((thread) => agentGraphThreadKey(thread.id)));
+  const threadKeys = new Set(input.threads.map((thread) => agentGraphThreadKey(thread.id)));
   // A subagent with a thread in the family is that thread's node; the rest get nodes of their own.
   const mirrored = new Map<ThreadId, OrchestrationV2ThreadFamilyLinkSubagent>();
-  const subagents: OrchestrationV2ThreadFamilyLinkSubagent[] = [];
+  const detached = new Map<string, OrchestrationV2ThreadFamilyLinkSubagent>();
   for (const subagent of input.links?.subagents ?? []) {
-    if (subagent.childThreadId === undefined) subagents.push(subagent);
-    else if (keys.has(agentGraphThreadKey(subagent.childThreadId))) {
-      // Newest first, so a relaunched child keeps its latest record.
-      if (!mirrored.has(subagent.childThreadId)) mirrored.set(subagent.childThreadId, subagent);
-    }
+    if (subagent.childThreadId === undefined) detached.set(subagent.id, subagent);
+    // Newest first, so a relaunched child keeps its latest record.
+    else if (!mirrored.has(subagent.childThreadId)) mirrored.set(subagent.childThreadId, subagent);
   }
-  for (const subagent of subagents) keys.add(subagentKey(subagent.id));
   const latestSteps = new Map(
     (input.links?.activities ?? []).map((step) => [step.threadId, step] as const),
   );
@@ -211,15 +202,14 @@ export function buildAgentGraph(input: {
         ? thread.forkedFrom.threadId
         : thread.lineage.parentThreadId;
     const parentKey = parentThreadId === null ? null : agentGraphThreadKey(parentThreadId);
-    const placed = parentKey !== null && keys.has(parentKey) ? parentKey : null;
-    const subagent = mirrored.get(thread.id) ?? null;
+    const placed = parentKey !== null && threadKeys.has(parentKey) ? parentKey : null;
     nodes.push({
       key,
       kind: "thread",
       parentKey: placed,
       createdAtMs: millis(thread.createdAt),
       thread,
-      subagent,
+      subagent: mirrored.get(thread.id) ?? null,
       latestStep: latestSteps.get(thread.id) ?? null,
     });
     if (placed !== null) {
@@ -229,40 +219,36 @@ export function buildAgentGraph(input: {
         from: placed,
         to: key,
         tree: true,
-        status: agentGraphThreadStatus(thread, subagent),
       });
     }
   }
 
-  for (const subagent of subagents) {
-    const key = subagentKey(subagent.id);
-    const nested = subagentKey(subagent.parentNodeId);
+  // A detached subagent hangs from the subagent that launched it, else from its thread; one whose
+  // launcher could not be placed is left out rather than drawn without a parent.
+  const placedSubagents = new Map<string, string | null>();
+  const placeSubagent = (subagent: OrchestrationV2ThreadFamilyLinkSubagent): string | null => {
+    const known = placedSubagents.get(subagent.id);
+    if (known !== undefined) return known;
+    placedSubagents.set(subagent.id, null);
+    const launcher = detached.get(subagent.parentNodeId);
+    const ownerKey = agentGraphThreadKey(subagent.threadId);
     const parentKey =
-      nested !== key && keys.has(nested) ? nested : agentGraphThreadKey(subagent.threadId);
-    if (!keys.has(parentKey)) continue;
+      (launcher === undefined || launcher === subagent ? null : placeSubagent(launcher)) ??
+      (threadKeys.has(ownerKey) ? ownerKey : null);
+    if (parentKey === null) return null;
+    const key = subagentKey(subagent.id);
     const kind = subagent.remoteChild === undefined ? "native" : "remote";
-    nodes.push({
-      key,
-      kind,
-      parentKey,
-      createdAtMs: millis(subagent.startedAt),
-      subagent,
-    });
-    edges.push({
-      key: `${parentKey}>${key}`,
-      kind,
-      from: parentKey,
-      to: key,
-      tree: true,
-      status: subagent.status,
-    });
-  }
+    nodes.push({ key, kind, parentKey, createdAtMs: millis(subagent.startedAt), subagent });
+    edges.push({ key: `${parentKey}>${key}`, kind, from: parentKey, to: key, tree: true });
+    placedSubagents.set(subagent.id, key);
+    return key;
+  };
+  for (const subagent of detached.values()) placeSubagent(subagent);
 
   // Outside threads start their own trees, after the family's.
   for (const outside of input.links?.outsideThreads ?? []) {
     const key = agentGraphThreadKey(outside.threadId);
-    if (keys.has(key)) continue;
-    keys.add(key);
+    if (threadKeys.has(key)) continue;
     nodes.push({
       key,
       kind: "outside",
@@ -274,30 +260,24 @@ export function buildAgentGraph(input: {
   }
 
   const placedKeys = new Set(nodes.map((node) => node.key));
-  const seenTransfers = new Set<string>();
-  // Newest first, so a repeated hand-off keeps its latest status.
   for (const transfer of input.links?.transfers ?? []) {
-    if (transfer.type === "fork" || transfer.type === "subagent_spawn") continue;
     const from = agentGraphThreadKey(transfer.sourceThreadId);
     const to = agentGraphThreadKey(transfer.targetThreadId);
-    const key = `${from}>${to}:${transfer.type}`;
-    if (!placedKeys.has(from) || !placedKeys.has(to) || seenTransfers.has(key)) continue;
-    seenTransfers.add(key);
-    edges.push({ key, kind: transfer.type, from, to, tree: false, status: transfer.status });
+    if (!placedKeys.has(from) || !placedKeys.has(to)) continue;
+    edges.push({
+      key: `${from}>${to}:${transfer.type}`,
+      kind: transfer.type,
+      from,
+      to,
+      tree: false,
+    });
   }
   for (const link of input.links?.messages ?? []) {
     const from = agentGraphThreadKey(link.senderThreadId);
     const to = agentGraphThreadKey(link.targetThreadId);
     if (!placedKeys.has(from) || !placedKeys.has(to)) continue;
-    edges.push({
-      key: `${from}>${to}:message`,
-      kind: "message",
-      from,
-      to,
-      tree: false,
-      status: null,
-      count: link.count,
-    });
+    const key = `${from}>${to}:message`;
+    edges.push({ key, kind: "message", from, to, tree: false, count: link.count });
   }
 
   const live = nodes.some((node) =>
@@ -330,18 +310,15 @@ export interface AgentGraphLayoutNode {
   readonly node: AgentGraphNode;
   readonly x: number;
   readonly y: number;
-  readonly depth: number;
 }
 
 export interface AgentGraphLayoutEdge {
   readonly edge: AgentGraphEdge;
-  /** An SVG path in the layout's coordinates, always drawn from parent to child for tree pairs. */
-  readonly path: string;
   /**
-   * A cross edge between a parent and its child follows their tree edge instead of a curve of its
-   * own; `towardStart` says it points from the child back to the parent.
+   * An SVG path in the layout's coordinates. A cross edge between a parent and its child follows
+   * their tree edge, so it is drawn from parent to child whichever way it points.
    */
-  readonly towardStart: boolean;
+  readonly path: string;
   /**
    * The straight run at the end the edge points to, drawn toward the card it reaches. A dashed
    * edge can end in a gap, so its arrowhead goes on this solid run instead.
@@ -391,7 +368,6 @@ export function layoutAgentGraph(graph: AgentGraph): AgentGraphLayout {
       node,
       x: column * (AGENT_GRAPH_NODE_WIDTH + COLUMN_GAP),
       y: depth * (AGENT_GRAPH_NODE_HEIGHT + ROW_GAP),
-      depth,
     });
     return column;
   };
@@ -426,13 +402,13 @@ export function layoutAgentGraph(graph: AgentGraph): AgentGraphLayout {
     if (from === undefined || to === undefined) continue;
     if (edge.tree || parentOf.get(edge.to) === edge.from) {
       const route = treeRoute(from, to, shift(edge, `${edge.from}>${edge.to}`));
-      edges.push({ edge, path: route.path, towardStart: false, head: route.endHead });
+      edges.push({ edge, path: route.path, head: route.endHead });
     } else if (parentOf.get(edge.from) === edge.to) {
       const route = treeRoute(to, from, shift(edge, `${edge.to}>${edge.from}`));
-      edges.push({ edge, path: route.path, towardStart: true, head: route.startHead });
+      edges.push({ edge, path: route.path, head: route.startHead });
     } else {
       const route = crossRoute(from, to);
-      edges.push({ edge, path: route.path, towardStart: false, head: route.endHead });
+      edges.push({ edge, path: route.path, head: route.endHead });
     }
   }
 
@@ -483,6 +459,7 @@ const NO_LINKS: OrchestrationV2ThreadFamilyLinks = {
   transfers: [],
   messages: [],
   outsideThreads: [],
+  activities: [],
   truncated: false,
 };
 const NO_THREADS: ReadonlyArray<OrchestrationV2ThreadShell> = [];
@@ -533,15 +510,7 @@ export function createAgentGraphAtoms<R, ER>(
           .join("|"),
       ),
     execute: Effect.fn("AgentGraph.readLinks")(function* (input: { readonly threadId: ThreadId }) {
-      const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
-      const session = yield* SubscriptionRef.get(supervisor.session);
-      if (Option.isNone(session)) {
-        return yield* new EnvironmentRpcUnavailableError({
-          environmentId: supervisor.target.environmentId,
-          ...translatableMessage(msg("The environment has no session.")),
-        });
-      }
-      const config = yield* session.value.initialConfig;
+      const config = yield* getInitialServerConfig();
       // Older servers: the graph still shows every thread, without detached subagents or transfers.
       if (config.threadFamilyLinks !== true) return NO_LINKS;
       return yield* request(ORCHESTRATION_V2_WS_METHODS.getThreadFamilyLinks, input);
@@ -558,12 +527,25 @@ export function createAgentGraphAtoms<R, ER>(
     ).pipe(Atom.withLabel(`agent-graph-root:${key}`));
   });
 
-  /** The graph of the family `threadId` belongs to; null until its shell is known. */
+  /**
+   * The graph of the family `threadId` belongs to; null until its family is known. An archived
+   * thread is not in the shell, so the server names its family, and the graph shows the members
+   * still active, if any.
+   */
   const graphAtom = Atom.family((key: string) => {
-    const [environmentId] = JSON.parse(key) as [EnvironmentId, ThreadId];
+    const [environmentId, threadId] = JSON.parse(key) as [EnvironmentId, ThreadId];
     return Atom.make((get): AgentGraph | null => {
-      const rootThreadId = get(rootAtom(key));
-      if (rootThreadId === null) return null;
+      if (get(snapshotAtom(environmentId)) === null) return null;
+      let rootThreadId = get(rootAtom(key));
+      if (rootThreadId === null) {
+        const own = selectEnvironmentQueryData(
+          get(linksAtom({ environmentId, input: { threadId } })),
+        );
+        if (own === null) return null;
+        if (own.rootThreadId === null)
+          return buildAgentGraph({ rootThreadId: threadId, threads: [], links: null });
+        rootThreadId = own.rootThreadId;
+      }
       return buildAgentGraph({
         rootThreadId,
         threads: get(familyThreadsAtom(familyKey(environmentId, rootThreadId))),
