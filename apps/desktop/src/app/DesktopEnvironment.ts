@@ -7,9 +7,11 @@ import type {
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopConfig from "./DesktopConfig.ts";
@@ -28,6 +30,7 @@ export interface MakeDesktopEnvironmentInput {
   readonly isPackaged: boolean;
   readonly resourcesPath: string;
   readonly runningUnderArm64Translation: boolean;
+  readonly variant?: string | null;
 }
 
 export class DesktopEnvironment extends Context.Service<
@@ -39,6 +42,8 @@ export class DesktopEnvironment extends Context.Service<
     readonly processArch: string;
     readonly isPackaged: boolean;
     readonly isDevelopment: boolean;
+    /** A side-by-side build's own name, which keys its data apart from the official app. */
+    readonly variant: string | null;
     readonly appVersion: string;
     readonly appPath: string;
     readonly resourcesPath: string;
@@ -111,6 +116,32 @@ export function resolveDesktopAppBranding(input: {
   };
 }
 
+const PackagedVariant = Schema.fromJsonString(
+  Schema.Struct({
+    t3codeVariant: Schema.optional(Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,31}$/))),
+  }),
+);
+
+/** `T3CODE_DESKTOP_VARIANT` builds stamp their name into the packaged package.json. */
+export const readPackagedVariant = Effect.fn("desktop.environment.readPackagedVariant")(function* (
+  appPath: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  return yield* fs.readFileString(path.join(appPath, "package.json")).pipe(
+    Effect.flatMap(Schema.decodeEffect(PackagedVariant)),
+    Effect.map((metadata) => metadata.t3codeVariant ?? null),
+    Effect.orElseSucceed(() => null),
+  );
+});
+
+function variantLabel(variant: string): string {
+  return variant
+    .split("-")
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ");
+}
+
 function normalizeDesktopArch(arch: string): DesktopRuntimeArch {
   if (arch === "arm64") return "arm64";
   if (arch === "x64") return "x64";
@@ -157,10 +188,12 @@ const make = Effect.fn("desktop.environment.make")(function* (
       : input.platform === "darwin"
         ? path.join(homeDirectory, "Library", "Application Support")
         : Option.getOrElse(config.xdgConfigHome, () => path.join(homeDirectory, ".config"));
+  const variant = input.variant ?? null;
   const baseDir = resolveDesktopBaseDir({
     homeDirectory,
     joinPath: path.join,
     t3Home: config.t3Home,
+    variant,
   });
   const rootDir = path.resolve(input.dirname, "../../..");
   const appRoot = input.isPackaged ? input.appPath : rootDir;
@@ -172,7 +205,8 @@ const make = Effect.fn("desktop.environment.make")(function* (
     isDevelopment,
     appVersion: input.appVersion,
   });
-  const displayName = branding.displayName;
+  const displayName =
+    variant === null ? branding.displayName : `${APP_BASE_NAME} (${variantLabel(variant)})`;
   const stateDir = resolveDesktopStateDir({
     baseDir,
     isDevelopment,
@@ -192,6 +226,7 @@ const make = Effect.fn("desktop.environment.make")(function* (
     processArch: input.processArch,
     isPackaged: input.isPackaged,
     isDevelopment,
+    variant,
     appVersion: input.appVersion,
     appPath: input.appPath,
     resourcesPath,
@@ -230,7 +265,11 @@ const make = Effect.fn("desktop.environment.make")(function* (
     branding,
     displayName,
     appUserModelId: Option.getOrElse(config.appUserModelIdOverride, () =>
-      isDevelopment ? "com.t3tools.t3code.dev" : "com.t3tools.t3code",
+      isDevelopment
+        ? "com.t3tools.t3code.dev"
+        : variant === null
+          ? "com.t3tools.t3code"
+          : `com.t3tools.t3code.${variant}`,
     ),
     linuxDesktopEntryName: resolveLinuxDesktopEntryName(isDevelopment),
     linuxApplicationsDir,

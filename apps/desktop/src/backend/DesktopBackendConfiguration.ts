@@ -381,6 +381,19 @@ const runWslPreflight = Effect.fn("desktop.backendConfiguration.wslPreflight")(f
     } as const;
   }
 
+  // A variant keeps its WSL data apart from the official app's ~/.t3 unless T3CODE_HOME says otherwise.
+  const resolveT3Home = (probed: string | null) =>
+    probed !== null || environment.variant === null
+      ? Effect.succeedSome(probed)
+      : wslEnv
+          .getUserHome(runningDistro)
+          .pipe(Effect.map(Option.map((home) => `${home}/.t3-${environment.variant}`)));
+  const missingT3Home = {
+    _tag: "Failed",
+    reason: "Could not resolve the WSL home directory for this build's data",
+    fatal: false,
+  } as const;
+
   const nodePtyOptions = {
     allowBuild: input.allowBuild,
     nodeEngineRange: serverPackageJson.engines.node,
@@ -432,10 +445,12 @@ const runWslPreflight = Effect.fn("desktop.backendConfiguration.wslPreflight")(f
     // Probe first: the runtime cache lives under the login shell's T3CODE_HOME.
     const stagedProbe = yield* wslEnv.probeRuntime(runningDistro);
     if (stagedProbe.ok) {
+      const stagedT3Home = yield* resolveT3Home(stagedProbe.t3Home);
+      if (Option.isNone(stagedT3Home)) return missingT3Home;
       const runtime = yield* wslEnv.prepareRuntime(
         runningDistro,
         input.runtimeArchive,
-        stagedProbe.t3Home,
+        stagedT3Home.value,
       );
       if (runtime.ok) {
         yield* wslServerTree.cleanupLegacy;
@@ -445,7 +460,7 @@ const runWslPreflight = Effect.fn("desktop.backendConfiguration.wslPreflight")(f
           windowsEntryPath: environment.backendEntryPath,
           runtime: { kind: "executable", entryPath: `${runtime.linuxAppRoot}/t3` },
           resolvedPath: stagedProbe.resolvedPath,
-          t3Home: stagedProbe.t3Home,
+          t3Home: stagedT3Home.value,
           runtimeId: input.runtimeArchive.runtimeId,
         } as const;
       }
@@ -481,6 +496,8 @@ const runWslPreflight = Effect.fn("desktop.backendConfiguration.wslPreflight")(f
       ? failedStaged(stagedFailure)
       : failedNodePty(nodePtyResult);
   }
+  const mountedT3Home = yield* resolveT3Home(nodePtyResult.t3Home);
+  if (Option.isNone(mountedT3Home)) return missingT3Home;
 
   return {
     _tag: "Ready",
@@ -492,7 +509,7 @@ const runWslPreflight = Effect.fn("desktop.backendConfiguration.wslPreflight")(f
       linuxEntryPath: `${mounted.linuxAppRoot}/apps/server/dist/bin.mjs`,
     },
     resolvedPath: nodePtyResult.resolvedPath,
-    t3Home: nodePtyResult.t3Home,
+    t3Home: mountedT3Home.value,
   } as const;
 });
 
