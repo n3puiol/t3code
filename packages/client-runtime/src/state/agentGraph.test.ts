@@ -269,6 +269,8 @@ describe("layoutAgentGraph", () => {
     expect(mergeBack.path).toBe(
       layout.edges.find((edge) => edge.edge.tree && edge.edge.to === "thread:fork")!.path,
     );
+    // Its arrowhead sits on the straight run into the parent, ending where the shared path starts.
+    expect(mergeBack.head.endsWith(mergeBack.path.split(" V ")[0]!.replace("M", "L"))).toBe(true);
 
     // A message along the same pair fans out beside the merge back instead of hiding it.
     const both = layoutAgentGraph(

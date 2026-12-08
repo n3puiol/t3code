@@ -437,7 +437,7 @@ export function AgentGraphPanel({ threadRef }: { readonly threadRef: ScopedThrea
                   markerWidth="10"
                   markerHeight="10"
                   markerUnits="userSpaceOnUse"
-                  orient="auto-start-reverse"
+                  orient="auto"
                 >
                   <path
                     d="M 2.5 1.5 L 8.5 5 L 2.5 8.5"
@@ -450,29 +450,34 @@ export function AgentGraphPanel({ threadRef }: { readonly threadRef: ScopedThrea
                 </marker>
               ))}
             </defs>
-            {layout.edges.map(({ edge, path, towardStart }) => (
-              <path
-                key={edge.key}
-                d={path}
-                fill="none"
-                strokeWidth={edge.tree ? 1.5 : 1.75}
-                strokeLinecap="round"
-                strokeDasharray={edgeDash(edge.kind)}
-                markerStart={
-                  !edge.tree && towardStart ? `url(#${markerId}-${edge.kind})` : undefined
-                }
-                markerEnd={
-                  !edge.tree && !towardStart ? `url(#${markerId}-${edge.kind})` : undefined
-                }
-                // Hit-tests only the stroke, so its title shows on hover over the open canvas.
-                className={cn("[pointer-events:stroke]", edgeClassName(edge.kind))}
-              >
-                <title>
-                  {edge.count === undefined || edge.count < 2
-                    ? m(EDGE_LABELS[edge.kind])
-                    : `${m(EDGE_LABELS[edge.kind])} ×${edge.count}`}
-                </title>
-              </path>
+            {layout.edges.map(({ edge, path, head }) => (
+              <g key={edge.key}>
+                <path
+                  d={path}
+                  fill="none"
+                  strokeWidth={edge.tree ? 1.5 : 1.75}
+                  strokeLinecap="round"
+                  strokeDasharray={edgeDash(edge.kind)}
+                  // Hit-tests only the stroke, so its title shows on hover over the open canvas.
+                  className={cn("[pointer-events:stroke]", edgeClassName(edge.kind))}
+                >
+                  <title>
+                    {edge.count === undefined || edge.count < 2
+                      ? m(EDGE_LABELS[edge.kind])
+                      : `${m(EDGE_LABELS[edge.kind])} ×${edge.count}`}
+                  </title>
+                </path>
+                {edge.tree ? null : (
+                  <path
+                    d={head}
+                    fill="none"
+                    strokeWidth={1.75}
+                    strokeLinecap="round"
+                    markerEnd={`url(#${markerId}-${edge.kind})`}
+                    className={cn("pointer-events-none", edgeClassName(edge.kind))}
+                  />
+                )}
+              </g>
             ))}
           </svg>
           {layout.nodes.map((placed) => (

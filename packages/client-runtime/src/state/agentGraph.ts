@@ -323,6 +323,8 @@ const ROW_GAP = 56;
 const LANE_GAP = 10;
 /** Edges stop short of the cards so arrowheads stay clear of their borders. */
 const EDGE_INSET = 4;
+/** Every edge leaves and meets a card along a straight run, which an arrowhead sits on. */
+const EDGE_STUB = 10;
 
 export interface AgentGraphLayoutNode {
   readonly node: AgentGraphNode;
@@ -340,6 +342,11 @@ export interface AgentGraphLayoutEdge {
    * own; `towardStart` says it points from the child back to the parent.
    */
   readonly towardStart: boolean;
+  /**
+   * The straight run at the end the edge points to, drawn toward the card it reaches. A dashed
+   * edge can end in a gap, so its arrowhead goes on this solid run instead.
+   */
+  readonly head: string;
 }
 
 export interface AgentGraphLayout {
@@ -418,13 +425,14 @@ export function layoutAgentGraph(graph: AgentGraph): AgentGraphLayout {
     const to = placed.get(edge.to);
     if (from === undefined || to === undefined) continue;
     if (edge.tree || parentOf.get(edge.to) === edge.from) {
-      const dx = shift(edge, `${edge.from}>${edge.to}`);
-      edges.push({ edge, path: treePath(from, to, dx), towardStart: false });
+      const route = treeRoute(from, to, shift(edge, `${edge.from}>${edge.to}`));
+      edges.push({ edge, path: route.path, towardStart: false, head: route.endHead });
     } else if (parentOf.get(edge.from) === edge.to) {
-      const dx = shift(edge, `${edge.to}>${edge.from}`);
-      edges.push({ edge, path: treePath(to, from, dx), towardStart: true });
+      const route = treeRoute(to, from, shift(edge, `${edge.to}>${edge.from}`));
+      edges.push({ edge, path: route.path, towardStart: true, head: route.startHead });
     } else {
-      edges.push({ edge, path: crossPath(from, to), towardStart: false });
+      const route = crossRoute(from, to);
+      edges.push({ edge, path: route.path, towardStart: false, head: route.endHead });
     }
   }
 
@@ -439,23 +447,34 @@ export function layoutAgentGraph(graph: AgentGraph): AgentGraphLayout {
   };
 }
 
-function treePath(from: AgentGraphLayoutNode, to: AgentGraphLayoutNode, dx = 0): string {
+function treeRoute(from: AgentGraphLayoutNode, to: AgentGraphLayoutNode, dx = 0) {
   const x1 = from.x + AGENT_GRAPH_NODE_WIDTH / 2 + dx;
   const y1 = from.y + AGENT_GRAPH_NODE_HEIGHT + EDGE_INSET;
   const x2 = to.x + AGENT_GRAPH_NODE_WIDTH / 2 + dx;
   const y2 = to.y - EDGE_INSET;
-  const bend = (y2 - y1) / 2;
-  return `M ${x1} ${y1} C ${x1} ${y1 + bend}, ${x2} ${y2 - bend}, ${x2} ${y2}`;
+  const top = y1 + EDGE_STUB;
+  const bottom = y2 - EDGE_STUB;
+  const bend = (bottom - top) / 2;
+  return {
+    path: `M ${x1} ${y1} V ${top} C ${x1} ${top + bend}, ${x2} ${bottom - bend}, ${x2} ${bottom} V ${y2}`,
+    endHead: `M ${x2} ${bottom} L ${x2} ${y2}`,
+    startHead: `M ${x1} ${top} L ${x1} ${y1}`,
+  };
 }
 
-function crossPath(from: AgentGraphLayoutNode, to: AgentGraphLayoutNode): string {
+function crossRoute(from: AgentGraphLayoutNode, to: AgentGraphLayoutNode) {
   const x1 = from.x + AGENT_GRAPH_NODE_WIDTH + EDGE_INSET;
   const y1 = from.y + AGENT_GRAPH_NODE_HEIGHT / 2;
   const x2 = to.x + AGENT_GRAPH_NODE_WIDTH + EDGE_INSET;
   const y2 = to.y + AGENT_GRAPH_NODE_HEIGHT / 2;
   const bow = COLUMN_GAP + Math.abs(y2 - y1) / 4 + Math.abs(x2 - x1) / 8;
   const reach = Math.max(x1, x2) + bow;
-  return `M ${x1} ${y1} C ${reach} ${y1}, ${reach} ${y2}, ${x2} ${y2}`;
+  const out = x1 + EDGE_STUB;
+  const back = x2 + EDGE_STUB;
+  return {
+    path: `M ${x1} ${y1} H ${out} C ${reach} ${y1}, ${reach} ${y2}, ${back} ${y2} H ${x2}`,
+    endHead: `M ${back} ${y2} L ${x2} ${y2}`,
+  };
 }
 
 const NO_LINKS: OrchestrationV2ThreadFamilyLinks = {
