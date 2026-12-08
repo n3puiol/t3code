@@ -4,6 +4,7 @@ import {
   type EnvironmentId,
   type OrchestrationV2ContextTransferType,
   type OrchestrationV2ShellSnapshot,
+  type OrchestrationV2ThreadFamilyLinkActivity,
   type OrchestrationV2ThreadFamilyLinks,
   type OrchestrationV2ThreadFamilyLinkSubagent,
   type OrchestrationV2ThreadShell,
@@ -13,7 +14,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import { Atom } from "effect/reactivity";
+import { Atom, type AtomRegistry } from "effect/reactivity";
 
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import type * as EnvironmentRegistry from "../connection/registry.ts";
@@ -41,6 +42,9 @@ export type AgentGraphNode =
       readonly parentKey: string | null;
       readonly createdAtMs: number;
       readonly thread: OrchestrationV2ThreadShell;
+      /** The subagent record this thread mirrors, whose status and progress stand for it. */
+      readonly subagent: OrchestrationV2ThreadFamilyLinkSubagent | null;
+      readonly latestStep: OrchestrationV2ThreadFamilyLinkActivity | null;
     }
   | {
       readonly key: string;
@@ -76,6 +80,8 @@ export interface AgentGraph {
   readonly nodes: ReadonlyArray<AgentGraphNode>;
   readonly edges: ReadonlyArray<AgentGraphEdge>;
   readonly truncated: boolean;
+  /** Some agent is at work, so statuses and progress lines keep changing. */
+  readonly live: boolean;
 }
 
 const agentGraphThreadKey = (threadId: ThreadId) => `thread:${threadId}`;
@@ -83,6 +89,85 @@ const subagentKey = (id: string) => `subagent:${id}`;
 
 const millis = (value: DateTime.Utc | null | undefined) =>
   value === null || value === undefined ? 0 : DateTime.toEpochMillis(value);
+
+const ACTIVE_SUBAGENT_STATUSES = new Set(["pending", "running", "waiting"]);
+
+/** A thread's run status, or for a thread that mirrors a subagent, the subagent's. */
+export function agentGraphThreadStatus(
+  thread: OrchestrationV2ThreadShell,
+  subagent: OrchestrationV2ThreadFamilyLinkSubagent | null,
+): string {
+  if (thread.activityRunStatus) return thread.activityRunStatus;
+  // A provider subagent's mirror thread never runs itself, so it stays idle throughout.
+  if (subagent !== null && thread.status === "idle") return subagent.status;
+  return thread.status;
+}
+
+const oneLine = (text: string | undefined | null) => {
+  const line = text?.replace(/\s+/g, " ").trim().slice(0, 200) ?? "";
+  return line.length === 0 ? null : line;
+};
+
+export type AgentGraphActivity =
+  | {
+      readonly kind: "command" | "tool" | "file" | "subagent";
+      /** The command, tool, file or subagent the step names, for "Running …" style copy. */
+      readonly subject: string;
+    }
+  | {
+      /** Text that reads on its own: a thought, a reply, or a provider's progress line. */
+      readonly kind: "text";
+      readonly text: string;
+    };
+
+function stepActivity(step: OrchestrationV2ThreadFamilyLinkActivity): AgentGraphActivity | null {
+  const text = oneLine(step.text);
+  if (text === null) return null;
+  switch (step.type) {
+    case "command_execution":
+      return { kind: "command", subject: text };
+    case "dynamic_tool":
+      // MCP tools arrive as mcp__<server>__<tool>; the tool alone reads best.
+      return { kind: "tool", subject: text.split("__").at(-1) ?? text };
+    case "file_change":
+      return { kind: "file", subject: text.split("/").at(-1) ?? text };
+    case "subagent":
+      return { kind: "subagent", subject: text };
+    case "reasoning":
+    case "assistant_message":
+      return { kind: "text", text };
+  }
+}
+
+const textActivity = (text: string | undefined | null): AgentGraphActivity | null => {
+  const line = oneLine(text);
+  return line === null ? null : { kind: "text", text: line };
+};
+
+/** What the agent is doing now, or once it stops, the last thing it said. */
+export function agentGraphNodeActivity(node: AgentGraphNode): AgentGraphActivity | null {
+  switch (node.kind) {
+    case "thread": {
+      const status = agentGraphThreadStatus(node.thread, node.subagent);
+      if (ACTIVE_SUBAGENT_STATUSES.has(status)) {
+        return (
+          (node.latestStep === null ? null : stepActivity(node.latestStep)) ??
+          textActivity(node.subagent?.progress)
+        );
+      }
+      return node.latestStep?.type === "assistant_message"
+        ? stepActivity(node.latestStep)
+        : textActivity(node.thread.latestVisibleMessage?.text);
+    }
+    case "native":
+    case "remote":
+      return ACTIVE_SUBAGENT_STATUSES.has(node.subagent.status)
+        ? textActivity(node.subagent.progress)
+        : null;
+    case "outside":
+      return null;
+  }
+}
 
 function treeEdgeKind(thread: OrchestrationV2ThreadShell): AgentGraphTreeEdgeKind {
   if (thread.lineage.workflowStep === true) return "workflow_step";
@@ -104,8 +189,20 @@ export function buildAgentGraph(input: {
   const nodes: AgentGraphNode[] = [];
   const edges: AgentGraphEdge[] = [];
   const keys = new Set(input.threads.map((thread) => agentGraphThreadKey(thread.id)));
-  const subagents = input.links?.subagents ?? [];
+  // A subagent with a thread in the family is that thread's node; the rest get nodes of their own.
+  const mirrored = new Map<ThreadId, OrchestrationV2ThreadFamilyLinkSubagent>();
+  const subagents: OrchestrationV2ThreadFamilyLinkSubagent[] = [];
+  for (const subagent of input.links?.subagents ?? []) {
+    if (subagent.childThreadId === undefined) subagents.push(subagent);
+    else if (keys.has(agentGraphThreadKey(subagent.childThreadId))) {
+      // Newest first, so a relaunched child keeps its latest record.
+      if (!mirrored.has(subagent.childThreadId)) mirrored.set(subagent.childThreadId, subagent);
+    }
+  }
   for (const subagent of subagents) keys.add(subagentKey(subagent.id));
+  const latestSteps = new Map(
+    (input.links?.activities ?? []).map((step) => [step.threadId, step] as const),
+  );
 
   for (const thread of input.threads) {
     const key = agentGraphThreadKey(thread.id);
@@ -115,12 +212,15 @@ export function buildAgentGraph(input: {
         : thread.lineage.parentThreadId;
     const parentKey = parentThreadId === null ? null : agentGraphThreadKey(parentThreadId);
     const placed = parentKey !== null && keys.has(parentKey) ? parentKey : null;
+    const subagent = mirrored.get(thread.id) ?? null;
     nodes.push({
       key,
       kind: "thread",
       parentKey: placed,
       createdAtMs: millis(thread.createdAt),
       thread,
+      subagent,
+      latestStep: latestSteps.get(thread.id) ?? null,
     });
     if (placed !== null) {
       edges.push({
@@ -129,7 +229,7 @@ export function buildAgentGraph(input: {
         from: placed,
         to: key,
         tree: true,
-        status: thread.activityRunStatus ?? thread.status,
+        status: agentGraphThreadStatus(thread, subagent),
       });
     }
   }
@@ -200,19 +300,29 @@ export function buildAgentGraph(input: {
     });
   }
 
+  const live = nodes.some((node) =>
+    node.kind === "thread"
+      ? node.thread.activeRunId !== null ||
+        (node.thread.runningSubagentCount ?? 0) > 0 ||
+        ACTIVE_SUBAGENT_STATUSES.has(agentGraphThreadStatus(node.thread, node.subagent))
+      : node.kind !== "outside" && ACTIVE_SUBAGENT_STATUSES.has(node.subagent.status),
+  );
   return {
     rootThreadId: input.rootThreadId,
     nodes,
     edges,
     truncated: input.links?.truncated ?? false,
+    live,
   };
 }
 
 export const AGENT_GRAPH_NODE_WIDTH = 220;
-export const AGENT_GRAPH_NODE_HEIGHT = 64;
+export const AGENT_GRAPH_NODE_HEIGHT = 82;
 const COLUMN_GAP = 24;
 const ROW_GAP = 56;
 const LANE_GAP = 10;
+/** Edges stop short of the cards so arrowheads stay clear of their borders. */
+const EDGE_INSET = 4;
 
 export interface AgentGraphLayoutNode {
   readonly node: AgentGraphNode;
@@ -331,17 +441,17 @@ export function layoutAgentGraph(graph: AgentGraph): AgentGraphLayout {
 
 function treePath(from: AgentGraphLayoutNode, to: AgentGraphLayoutNode, dx = 0): string {
   const x1 = from.x + AGENT_GRAPH_NODE_WIDTH / 2 + dx;
-  const y1 = from.y + AGENT_GRAPH_NODE_HEIGHT;
+  const y1 = from.y + AGENT_GRAPH_NODE_HEIGHT + EDGE_INSET;
   const x2 = to.x + AGENT_GRAPH_NODE_WIDTH / 2 + dx;
-  const y2 = to.y;
+  const y2 = to.y - EDGE_INSET;
   const bend = (y2 - y1) / 2;
   return `M ${x1} ${y1} C ${x1} ${y1 + bend}, ${x2} ${y2 - bend}, ${x2} ${y2}`;
 }
 
 function crossPath(from: AgentGraphLayoutNode, to: AgentGraphLayoutNode): string {
-  const x1 = from.x + AGENT_GRAPH_NODE_WIDTH;
+  const x1 = from.x + AGENT_GRAPH_NODE_WIDTH + EDGE_INSET;
   const y1 = from.y + AGENT_GRAPH_NODE_HEIGHT / 2;
-  const x2 = to.x + AGENT_GRAPH_NODE_WIDTH;
+  const x2 = to.x + AGENT_GRAPH_NODE_WIDTH + EDGE_INSET;
   const y2 = to.y + AGENT_GRAPH_NODE_HEIGHT / 2;
   const bow = COLUMN_GAP + Math.abs(y2 - y1) / 4 + Math.abs(x2 - x1) / 8;
   const reach = Math.max(x1, x2) + bow;
@@ -360,8 +470,9 @@ const NO_THREADS: ReadonlyArray<OrchestrationV2ThreadShell> = [];
 
 /**
  * A family's agent graph from the merged shell (mount the family first, as the thread route does)
- * plus one links read. The read repeats only when a member's runs, running subagents or background
- * tasks change, which is when detached subagents and transfers appear or settle.
+ * plus one links read. The read repeats when a member's runs, running subagents or background
+ * tasks change, and on `refreshLinks`, which a visible graph calls while it is live: subagent
+ * statuses and progress lines change mid-run without touching the shell.
  */
 export function createAgentGraphAtoms<R, ER>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry.EnvironmentRegistry | R, ER>,
@@ -447,5 +558,10 @@ export function createAgentGraphAtoms<R, ER>(
   return {
     graphAtom: (environmentId: EnvironmentId, threadId: ThreadId) =>
       graphAtom(JSON.stringify([environmentId, threadId])),
+    refreshLinks: (
+      registry: AtomRegistry.AtomRegistry,
+      environmentId: EnvironmentId,
+      rootThreadId: ThreadId,
+    ) => registry.refresh(linksAtom({ environmentId, input: { threadId: rootThreadId } })),
   };
 }

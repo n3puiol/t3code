@@ -23091,5 +23091,12 @@
   "91b64f4378f48267": "Grafo de agentes: Alternar",
   "82a0adf6c3897951": "Mensaje de agente",
   "93634c1ac8305950": "Otro hilo",
-  "f70009cf4f8ee449": [["status"], " · otro hilo"]
+  "f70009cf4f8ee449": [["status"], " · otro hilo"],
+  "355888dd870327db": "Ajustar a la vista",
+  "657126163610d645": "Gráfico de agentes. Arrastra para desplazar, desplázate para hacer zoom.",
+  "ef5edd2b47698b04": "Esperando tu respuesta",
+  "c81ac18afc6b9b16": ["Ejecutando ", ["command"]],
+  "a458bca4824260f9": ["Usando ", ["tool"]],
+  "dd9047fb930aa026": ["Editando ", ["file"]],
+  "0ace86801fa56b73": ["Inició ", ["subagent"]]
 }

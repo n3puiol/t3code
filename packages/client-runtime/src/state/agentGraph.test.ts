@@ -15,6 +15,8 @@ import * as DateTime from "effect/DateTime";
 import {
   AGENT_GRAPH_NODE_HEIGHT,
   AGENT_GRAPH_NODE_WIDTH,
+  agentGraphNodeActivity,
+  agentGraphThreadStatus,
   buildAgentGraph,
   layoutAgentGraph,
 } from "./agentGraph.ts";
@@ -45,7 +47,13 @@ function thread(
 function subagent(
   id: string,
   threadId: string,
-  input: { parentNodeId?: string; remote?: boolean; startedSecond?: number } = {},
+  input: {
+    parentNodeId?: string;
+    remote?: boolean;
+    startedSecond?: number;
+    childThreadId?: string;
+    progress?: string;
+  } = {},
 ): OrchestrationV2ThreadFamilyLinkSubagent {
   return {
     id: NodeId.make(id),
@@ -56,6 +64,10 @@ function subagent(
     title: id,
     model: null,
     status: "running",
+    ...(input.childThreadId === undefined
+      ? {}
+      : { childThreadId: ThreadId.make(input.childThreadId) }),
+    ...(input.progress === undefined ? {} : { progress: input.progress }),
     ...(input.remote === true
       ? {
           remoteChild: {
@@ -161,6 +173,55 @@ describe("buildAgentGraph", () => {
     ]);
     expect(graph.edges.find((edge) => edge.kind === "message")?.count).toBe(2);
     expect(graph.truncated).toBe(true);
+  });
+
+  it("lets a mirrored provider subagent's record speak for its never-running thread", () => {
+    const graph = buildAgentGraph({
+      rootThreadId: root,
+      threads: family,
+      links: {
+        rootThreadId: root,
+        subagents: [
+          subagent("mirror", "root", { childThreadId: "child", progress: "Running  vp test" }),
+        ],
+        transfers: [],
+        messages: [],
+        outsideThreads: [],
+        truncated: false,
+      },
+    });
+    const child = graph.nodes.find((node) => node.key === "thread:child")!;
+    const stepped = buildAgentGraph({
+      rootThreadId: root,
+      threads: family,
+      links: {
+        rootThreadId: root,
+        subagents: [subagent("mirror", "root", { childThreadId: "child", progress: "Running" })],
+        transfers: [],
+        messages: [],
+        outsideThreads: [],
+        truncated: false,
+        activities: [
+          {
+            threadId: ThreadId.make("child"),
+            type: "dynamic_tool",
+            status: "running",
+            text: "mcp__t3-code__pull_request_read",
+            updatedAt: at(50),
+          },
+        ],
+      },
+    });
+    // Its own latest step says more than the provider's progress line.
+    expect(
+      agentGraphNodeActivity(stepped.nodes.find((node) => node.key === "thread:child")!),
+    ).toEqual({ kind: "tool", subject: "pull_request_read" });
+    expect(graph.nodes.some((node) => node.key === "subagent:mirror")).toBe(false);
+    expect(child.kind === "thread" && agentGraphThreadStatus(child.thread, child.subagent)).toBe(
+      "running",
+    );
+    expect(agentGraphNodeActivity(child)).toEqual({ kind: "text", text: "Running vp test" });
+    expect(graph.live).toBe(true);
   });
 });
 

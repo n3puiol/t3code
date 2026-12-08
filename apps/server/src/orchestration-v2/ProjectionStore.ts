@@ -17,6 +17,7 @@ import type {
   OrchestrationV2ThreadLinkMetadata,
   OrchestrationV2ThreadFamilyLinks,
   OrchestrationV2ThreadFamilyLinkMessages,
+  OrchestrationV2ThreadFamilyLinkActivity,
   OrchestrationV2ThreadFamilyLinkSubagent,
   OrchestrationV2ThreadFamilyLinkTransfer,
   OrchestrationV2SearchThreadInput,
@@ -1719,6 +1720,9 @@ function booleanInt(value: boolean): 0 | 1 {
 
 /** Per list, so a family's links stay within the wire budget. */
 const THREAD_FAMILY_LINKS_LIMIT = 300;
+const THREAD_FAMILY_ACTIVITY_TEXT_LIMIT = 160;
+const THREAD_FAMILY_ACTIVITY_TYPES =
+  "'command_execution', 'dynamic_tool', 'file_change', 'reasoning', 'assistant_message', 'subagent'";
 
 const decodeRows =
   <A, E>(decode: (json: string) => Effect.Effect<A, E>, threadId: ThreadId) =>
@@ -12089,10 +12093,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           AND archived_at IS NULL
       `;
       const sender = sql.literal(AGENT_SENT_MESSAGE_SENDER);
-      const [subagentRows, transferRows, messageRows] = yield* Effect.all([
+      const [subagentRows, transferRows, messageRows, activityRows] = yield* Effect.all([
         sql<PayloadRow>`
           SELECT payload_json FROM orchestration_v2_projection_subagents
-          WHERE thread_id IN (${familyIds}) AND child_thread_id IS NULL
+          WHERE thread_id IN (${familyIds})
           ORDER BY COALESCE(started_at, updated_at) DESC, subagent_id DESC
           LIMIT ${THREAD_FAMILY_LINKS_LIMIT + 1}
         `,
@@ -12119,6 +12123,37 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           GROUP BY ${sender}, thread_id
           ORDER BY latest_at DESC
           LIMIT ${THREAD_FAMILY_LINKS_LIMIT + 1}
+        `,
+        // Each thread's latest step through the (thread_id, ordinal) index, reading only the one
+        // short field a step shows, so command output and diffs never leave the database.
+        sql<{
+          readonly thread_id: string;
+          readonly type: OrchestrationV2ThreadFamilyLinkActivity["type"];
+          readonly status: string;
+          readonly text: string | null;
+          readonly updated_at: string;
+        }>`
+          SELECT thread_id, type, status, updated_at,
+            substr(CASE type
+              WHEN 'command_execution' THEN json_extract(payload_json, '$.input')
+              WHEN 'dynamic_tool' THEN COALESCE(json_extract(payload_json, '$.title'),
+                json_extract(payload_json, '$.toolName'))
+              WHEN 'file_change' THEN json_extract(payload_json, '$.fileName')
+              WHEN 'subagent' THEN json_extract(payload_json, '$.title')
+              ELSE json_extract(payload_json, '$.text')
+            END, 1, ${THREAD_FAMILY_ACTIVITY_TEXT_LIMIT}) AS text
+          FROM orchestration_v2_projection_turn_items
+          WHERE turn_item_id IN (
+            SELECT (
+              SELECT item.turn_item_id FROM orchestration_v2_projection_turn_items AS item
+              WHERE item.thread_id = family.thread_id
+                AND item.type IN (${sql.literal(THREAD_FAMILY_ACTIVITY_TYPES)})
+              ORDER BY item.ordinal DESC
+              LIMIT 1
+            )
+            FROM (${familyIds}) AS family
+            LIMIT ${THREAD_FAMILY_LINKS_LIMIT}
+          )
         `,
       ]);
       const messages = messageRows
@@ -12164,6 +12199,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           title: subagent.title,
           model: subagent.executedModel ?? subagent.model,
           status: subagent.status,
+          ...(subagent.childThreadId === null ? {} : { childThreadId: subagent.childThreadId }),
+          ...(subagent.progress === undefined ? {} : { progress: subagent.progress }),
           ...(subagent.remoteChild === undefined
             ? {}
             : {
@@ -12193,6 +12230,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           threadId: ThreadId.make(row.thread_id),
           title: row.title,
         })),
+        activities: activityRows.flatMap((row): OrchestrationV2ThreadFamilyLinkActivity[] =>
+          row.text === null || row.text.trim().length === 0
+            ? []
+            : [
+                {
+                  threadId: ThreadId.make(row.thread_id),
+                  type: row.type,
+                  status: row.status,
+                  text: row.text,
+                  updatedAt: DateTime.makeUnsafe(row.updated_at),
+                },
+              ],
+        ),
         truncated:
           subagentRows.length > THREAD_FAMILY_LINKS_LIMIT ||
           transferRows.length > THREAD_FAMILY_LINKS_LIMIT ||

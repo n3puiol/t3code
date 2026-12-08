@@ -24732,5 +24732,12 @@
   "91b64f4378f48267": "Graf agentów: Przełącz",
   "82a0adf6c3897951": "Wiadomość agenta",
   "93634c1ac8305950": "Inny wątek",
-  "f70009cf4f8ee449": [["status"], " · inny wątek"]
+  "f70009cf4f8ee449": [["status"], " · inny wątek"],
+  "355888dd870327db": "Dopasuj do widoku",
+  "657126163610d645": "Graf agentów. Przeciągnij, aby przesunąć, przewiń, aby powiększyć.",
+  "ef5edd2b47698b04": "Czeka na Twoją odpowiedź",
+  "c81ac18afc6b9b16": ["Uruchamia ", ["command"]],
+  "a458bca4824260f9": ["Używa ", ["tool"]],
+  "dd9047fb930aa026": ["Edytuje ", ["file"]],
+  "0ace86801fa56b73": ["Uruchomił ", ["subagent"]]
 }

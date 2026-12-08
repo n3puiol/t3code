@@ -2191,7 +2191,8 @@ const threadFamilyLinksReadOnlyWhatShellsCannotShow = Effect.gen(function* () {
     origin: "app_owned",
     remote: true,
   });
-  // Lineage already names a child thread; archived and unrelated threads are not the family.
+  // Its child thread's own status stays idle, so the record comes along for it; archived and
+  // unrelated threads are not the family.
   yield* addSubagent("subagent:links:has-child", {
     threadId: rootId,
     origin: "app_owned",
@@ -2238,9 +2239,15 @@ const threadFamilyLinksReadOnlyWhatShellsCannotShow = Effect.gen(function* () {
   assert.equal(links.rootThreadId, rootId);
   assert.equal(links.truncated, false);
   assert.deepEqual(links.subagents.map((subagent) => subagent.id).toSorted(), [
+    NodeId.make("subagent:links:has-child"),
     NodeId.make("subagent:links:inline"),
     NodeId.make("subagent:links:remote"),
   ]);
+  assert.equal(
+    links.subagents.find((subagent) => subagent.id === NodeId.make("subagent:links:has-child"))
+      ?.childThreadId,
+    childId,
+  );
   assert.deepEqual(
     links.subagents.find((subagent) => subagent.id === NodeId.make("subagent:links:remote"))
       ?.remoteChild,
@@ -3954,7 +3961,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     () => threadWorktreePathsIncludeArchivedOnRequest,
   );
   it.effect(
-    "family links read detached subagents, non-lineage transfers and agent messages of the active family",
+    "family links read subagents, non-lineage transfers and agent messages of the active family",
     () => threadFamilyLinksReadOnlyWhatShellsCannotShow,
   );
   it.effect("keeps a run's explicit queue marker through a run.updated that omits it", () =>

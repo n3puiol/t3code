@@ -3,7 +3,10 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   AGENT_GRAPH_NODE_HEIGHT,
   AGENT_GRAPH_NODE_WIDTH,
+  agentGraphNodeActivity,
+  agentGraphThreadStatus,
   layoutAgentGraph,
+  type AgentGraphActivity,
   type AgentGraphEdgeKind,
   type AgentGraphLayoutNode,
   type AgentGraphNode,
@@ -11,11 +14,21 @@ import {
 import type { ScopedThreadRef, ServerProvider } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { msg, useGT, useMessages } from "gt-react";
-import { MessagesSquareIcon, MinusIcon, NetworkIcon, PlusIcon } from "lucide-react";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { MaximizeIcon, MessagesSquareIcon, MinusIcon, NetworkIcon, PlusIcon } from "lucide-react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type PointerEvent,
+  type ReactNode,
+} from "react";
 
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 import { openSideThread, resolveThreadOpenRoute } from "../../lib/sideChatPane";
+import { observeResize } from "../../lib/observeResize";
 import { cn } from "../../lib/utils";
 import { useQuietThreadShell } from "../../state/entities";
 import { useEnvironmentProviders } from "../../state/environments";
@@ -30,7 +43,32 @@ import {
 import { Button } from "../ui/button";
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 
-const ZOOM_STEPS = [0.5, 0.67, 0.8, 1, 1.25] as const;
+const MIN_SCALE = 0.25;
+const MAX_SCALE = 2;
+const ZOOM_STEP = 1.25;
+/** Room right of the tree for cross edges, which bow out past the last column. */
+const CROSS_EDGE_ROOM = 48;
+const VIEW_MARGIN = 24;
+/** Movement before a press becomes a pan instead of a click on a card. */
+const DRAG_THRESHOLD = 4;
+const KEY_PAN_STEP = 60;
+const MIN_READABLE_SCALE = 0.6;
+const LIVE_REFRESH_MS = 3_000;
+
+interface View {
+  readonly x: number;
+  readonly y: number;
+  readonly scale: number;
+}
+
+const clampScale = (scale: number) => Math.min(MAX_SCALE, Math.max(MIN_SCALE, scale));
+
+/** Scales about a point in viewport coordinates, so the point stays under the cursor. */
+function zoomAt(view: View, factor: number, px: number, py: number): View {
+  const scale = clampScale(view.scale * factor);
+  const ratio = scale / view.scale;
+  return { scale, x: px - (px - view.x) * ratio, y: py - (py - view.y) * ratio };
+}
 
 const EDGE_LABELS = {
   subagent: msg({ context: "agent graph edge" })`Subagent`,
@@ -66,11 +104,11 @@ function edgeClassName(kind: AgentGraphEdgeKind): string {
 function arrowClassName(kind: AgentGraphEdgeKind): string {
   switch (kind) {
     case "message":
-      return "fill-success";
+      return "stroke-success";
     case "remote":
-      return "fill-warning";
+      return "stroke-warning";
     default:
-      return "fill-info";
+      return "stroke-info";
   }
 }
 
@@ -95,10 +133,28 @@ export function AgentGraphPanel({ threadRef }: { readonly threadRef: ScopedThrea
   const m = useMessages();
   const graph = useAtomValue(agentGraphs.graphAtom(threadRef.environmentId, threadRef.threadId));
   const providers = useEnvironmentProviders().get(threadRef.environmentId);
-  const [zoomIndex, setZoomIndex] = useState(ZOOM_STEPS.indexOf(1));
+  const [view, setView] = useState<View | null>(null);
+  const [dragging, setDragging] = useState(false);
   const markerId = useId();
-  const currentNodeRef = useRef<HTMLDivElement>(null);
-  const hasGraph = graph !== null;
+  const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
+  const [size, setSize] = useState<{ readonly width: number; readonly height: number } | null>(
+    null,
+  );
+  const dragRef = useRef<{
+    readonly pointerId: number;
+    readonly startX: number;
+    readonly startY: number;
+    readonly origin: View;
+    moved: boolean;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
+  const live = graph?.live === true;
+  const rootThreadId = graph?.rootThreadId ?? null;
+  const layout = graph === null ? null : layoutAgentGraph(graph);
+  const currentKey = `thread:${threadRef.threadId}`;
+  const current = layout?.nodes.find((placed) => placed.node.key === currentKey) ?? null;
+  const worldWidth = (layout?.width ?? 0) + CROSS_EDGE_ROOM;
+  const worldHeight = layout?.height ?? 0;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- holds the family's rows the shell leaves out (idle subagents) while the graph shows them
   useEffect(
@@ -106,12 +162,78 @@ export function AgentGraphPanel({ threadRef }: { readonly threadRef: ScopedThrea
     [threadRef.environmentId, threadRef.threadId],
   );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the DOM to the open thread once its node exists
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subagent statuses and progress change mid-run without a shell update, so a visible live graph re-reads them
   useEffect(() => {
-    if (hasGraph) currentNodeRef.current?.scrollIntoView({ block: "nearest", inline: "center" });
-  }, [hasGraph]);
+    if (!live || rootThreadId === null) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      agentGraphs.refreshLinks(appAtomRegistry, threadRef.environmentId, rootThreadId);
+    }, LIVE_REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [live, rootThreadId, threadRef.environmentId]);
 
-  if (graph === null) {
+  const centeredOn = (scale: number): View => {
+    const anchor = current ?? layout?.nodes[0] ?? null;
+    if (size === null || anchor === null) return { x: VIEW_MARGIN, y: VIEW_MARGIN, scale };
+    return {
+      scale,
+      x: size.width / 2 - (anchor.x + AGENT_GRAPH_NODE_WIDTH / 2) * scale,
+      y: Math.min(VIEW_MARGIN, size.height / 3 - anchor.y * scale),
+    };
+  };
+  const fitted = (): View => {
+    if (size === null || worldWidth === 0) return centeredOn(1);
+    const scale = clampScale(
+      Math.min(
+        1,
+        (size.width - VIEW_MARGIN * 2) / worldWidth,
+        (size.height - VIEW_MARGIN * 2) / Math.max(worldHeight, 1),
+      ),
+    );
+    return {
+      scale,
+      x: (size.width - worldWidth * scale) / 2,
+      y: VIEW_MARGIN,
+    };
+  };
+
+  // Until the user moves the view, it shows the whole family when that stays readable, and
+  // otherwise centres the open thread, following the panel as it resizes.
+  const fit = fitted();
+  const openingView = fit.scale >= MIN_READABLE_SCALE ? fit : centeredOn(1);
+  const openingX = openingView.x;
+  const openingY = openingView.y;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the opening view centres on the open thread, which needs the viewport's measured size
+  useLayoutEffect(() => {
+    if (viewport === null) return;
+    return observeResize(viewport, (entries) => {
+      const entry = entries.at(-1);
+      if (entry === undefined) return;
+      setSize({ width: entry.contentRect.width, height: entry.contentRect.height });
+    });
+  }, [viewport]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- wheel zoom must cancel page scrolling, which React's passive wheel listener cannot
+  useEffect(() => {
+    if (viewport === null) return;
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      const rect = viewport.getBoundingClientRect();
+      // Pinch gestures arrive as ctrl+wheel with small deltas, so they get a stronger response.
+      const speed = event.ctrlKey ? 0.01 : 0.0015;
+      const factor = Math.exp(-event.deltaY * (event.deltaMode === 1 ? 16 : 1) * speed);
+      const px = event.clientX - rect.left;
+      const py = event.clientY - rect.top;
+      setView((previous) =>
+        zoomAt(previous ?? { x: openingX, y: openingY, scale: 1 }, factor, px, py),
+      );
+    };
+    viewport.addEventListener("wheel", onWheel, { passive: false });
+    return () => viewport.removeEventListener("wheel", onWheel);
+  }, [viewport, openingX, openingY]);
+
+  if (graph === null || layout === null) {
     return (
       <Empty>
         <EmptyHeader>
@@ -124,11 +246,80 @@ export function AgentGraphPanel({ threadRef }: { readonly threadRef: ScopedThrea
     );
   }
 
-  const layout = layoutAgentGraph(graph);
-  const scale = ZOOM_STEPS[zoomIndex] ?? 1;
-  const currentKey = `thread:${threadRef.threadId}`;
+  const shown = view ?? openingView;
   const kinds = [...new Set(layout.edges.map(({ edge }) => edge.kind))];
   const alone = layout.nodes.length <= 1;
+  const zoomBy = (factor: number) => {
+    if (size === null) return;
+    setView(zoomAt(shown, factor, size.width / 2, size.height / 2));
+  };
+
+  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 && event.button !== 1) return;
+    // A pan that ended off its start element fires no click, so its suppression ends here.
+    suppressClickRef.current = false;
+    dragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      origin: shown,
+      moved: false,
+    };
+  };
+  const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (drag === null || drag.pointerId !== event.pointerId) return;
+    const dx = event.clientX - drag.startX;
+    const dy = event.clientY - drag.startY;
+    if (!drag.moved) {
+      if (Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
+      drag.moved = true;
+      // Captured only once it is a pan, so a plain press still clicks the card under it.
+      event.currentTarget.setPointerCapture(event.pointerId);
+      setDragging(true);
+    }
+    setView({ ...drag.origin, x: drag.origin.x + dx, y: drag.origin.y + dy });
+  };
+  const endDrag = (event: PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (drag === null || drag.pointerId !== event.pointerId) return;
+    dragRef.current = null;
+    if (drag.moved) {
+      suppressClickRef.current = true;
+      setDragging(false);
+    }
+  };
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget) return;
+    const pan = (dx: number, dy: number) => setView({ ...shown, x: shown.x + dx, y: shown.y + dy });
+    switch (event.key) {
+      case "ArrowLeft":
+        pan(KEY_PAN_STEP, 0);
+        break;
+      case "ArrowRight":
+        pan(-KEY_PAN_STEP, 0);
+        break;
+      case "ArrowUp":
+        pan(0, KEY_PAN_STEP);
+        break;
+      case "ArrowDown":
+        pan(0, -KEY_PAN_STEP);
+        break;
+      case "+":
+      case "=":
+        zoomBy(ZOOM_STEP);
+        break;
+      case "-":
+        zoomBy(1 / ZOOM_STEP);
+        break;
+      case "0":
+        setView(fitted());
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+  };
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -155,8 +346,8 @@ export function AgentGraphPanel({ threadRef }: { readonly threadRef: ScopedThrea
           size="icon-xs"
           variant="ghost"
           aria-label={gt`Zoom out`}
-          disabled={zoomIndex === 0}
-          onClick={() => setZoomIndex((index) => Math.max(0, index - 1))}
+          disabled={shown.scale <= MIN_SCALE}
+          onClick={() => zoomBy(1 / ZOOM_STEP)}
         >
           <MinusIcon />
         </Button>
@@ -164,18 +355,26 @@ export function AgentGraphPanel({ threadRef }: { readonly threadRef: ScopedThrea
           size="compact"
           variant="ghost"
           aria-label={gt`Reset zoom`}
-          onClick={() => setZoomIndex(ZOOM_STEPS.indexOf(1))}
+          onClick={() => setView(centeredOn(1))}
         >
-          {`${Math.round(scale * 100)}%`}
+          {`${Math.round(shown.scale * 100)}%`}
         </Button>
         <Button
           size="icon-xs"
           variant="ghost"
           aria-label={gt`Zoom in`}
-          disabled={zoomIndex === ZOOM_STEPS.length - 1}
-          onClick={() => setZoomIndex((index) => Math.min(ZOOM_STEPS.length - 1, index + 1))}
+          disabled={shown.scale >= MAX_SCALE}
+          onClick={() => zoomBy(ZOOM_STEP)}
         >
           <PlusIcon />
+        </Button>
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          aria-label={gt`Fit to view`}
+          onClick={() => setView(fitted())}
+        >
+          <MaximizeIcon />
         </Button>
       </div>
       {graph.truncated ? (
@@ -183,90 +382,144 @@ export function AgentGraphPanel({ threadRef }: { readonly threadRef: ScopedThrea
           {gt`This family is large, so its oldest provider subagents and transfers are not shown.`}
         </p>
       ) : null}
-      <div className="min-h-0 flex-1 overflow-auto p-4">
+      <div
+        ref={setViewport}
+        role="group"
+        aria-label={gt`Agent graph. Drag to pan, scroll to zoom.`}
+        tabIndex={0}
+        className={cn(
+          "relative min-h-0 flex-1 touch-none overflow-hidden outline-none select-none",
+          "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+          dragging ? "cursor-grabbing" : "cursor-grab",
+        )}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+        onClickCapture={(event) => {
+          if (!suppressClickRef.current) return;
+          suppressClickRef.current = false;
+          event.preventDefault();
+          event.stopPropagation();
+        }}
+        onDoubleClick={(event) => {
+          if (event.target !== event.currentTarget) return;
+          const rect = event.currentTarget.getBoundingClientRect();
+          setView(zoomAt(shown, ZOOM_STEP, event.clientX - rect.left, event.clientY - rect.top));
+        }}
+        onKeyDown={onKeyDown}
+      >
         <div
-          className="relative"
-          style={{ width: layout.width * scale + 48, height: layout.height * scale }}
+          className={cn(
+            "pointer-events-none absolute top-0 left-0 origin-top-left",
+            size === null && "invisible",
+          )}
+          style={{
+            width: worldWidth,
+            height: worldHeight,
+            transform: `translate(${shown.x}px, ${shown.y}px) scale(${shown.scale})`,
+          }}
         >
-          <div
-            className="absolute top-0 left-0 origin-top-left"
-            style={{ width: layout.width + 48, height: layout.height, scale }}
+          <svg
+            width={worldWidth}
+            height={worldHeight}
+            className="absolute inset-0 overflow-visible"
+            aria-hidden="true"
           >
-            <svg
-              width={layout.width + 48}
-              height={layout.height}
-              className="absolute inset-0 overflow-visible"
-              aria-hidden="true"
-            >
-              <defs>
-                {kinds.map((kind) => (
-                  <marker
-                    key={kind}
-                    id={`${markerId}-${kind}`}
-                    viewBox="0 0 8 8"
-                    refX="7"
-                    refY="4"
-                    markerWidth="6"
-                    markerHeight="6"
-                    orient="auto-start-reverse"
-                  >
-                    <path d="M 0 0 L 8 4 L 0 8 z" className={arrowClassName(kind)} />
-                  </marker>
-                ))}
-              </defs>
-              {layout.edges.map(({ edge, path, towardStart }) => (
-                <path
-                  key={edge.key}
-                  d={path}
-                  fill="none"
-                  strokeWidth={edge.tree ? 1.5 : 1.75}
-                  strokeDasharray={edgeDash(edge.kind)}
-                  markerStart={
-                    !edge.tree && towardStart ? `url(#${markerId}-${edge.kind})` : undefined
-                  }
-                  markerEnd={
-                    !edge.tree && !towardStart ? `url(#${markerId}-${edge.kind})` : undefined
-                  }
-                  className={edgeClassName(edge.kind)}
+            <defs>
+              {kinds.map((kind) => (
+                <marker
+                  key={kind}
+                  id={`${markerId}-${kind}`}
+                  viewBox="0 0 10 10"
+                  refX="8.5"
+                  refY="5"
+                  markerWidth="10"
+                  markerHeight="10"
+                  markerUnits="userSpaceOnUse"
+                  orient="auto-start-reverse"
                 >
-                  <title>
-                    {edge.count === undefined || edge.count < 2
-                      ? m(EDGE_LABELS[edge.kind])
-                      : `${m(EDGE_LABELS[edge.kind])} ×${edge.count}`}
-                  </title>
-                </path>
+                  <path
+                    d="M 2.5 1.5 L 8.5 5 L 2.5 8.5"
+                    fill="none"
+                    strokeWidth="1.75"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className={arrowClassName(kind)}
+                  />
+                </marker>
               ))}
-            </svg>
-            {layout.nodes.map((placed) => (
-              <div
-                key={placed.node.key}
-                ref={placed.node.key === currentKey ? currentNodeRef : undefined}
-                className="absolute"
-                style={{
-                  left: placed.x,
-                  top: placed.y,
-                  width: AGENT_GRAPH_NODE_WIDTH,
-                  height: AGENT_GRAPH_NODE_HEIGHT,
-                }}
+            </defs>
+            {layout.edges.map(({ edge, path, towardStart }) => (
+              <path
+                key={edge.key}
+                d={path}
+                fill="none"
+                strokeWidth={edge.tree ? 1.5 : 1.75}
+                strokeLinecap="round"
+                strokeDasharray={edgeDash(edge.kind)}
+                markerStart={
+                  !edge.tree && towardStart ? `url(#${markerId}-${edge.kind})` : undefined
+                }
+                markerEnd={
+                  !edge.tree && !towardStart ? `url(#${markerId}-${edge.kind})` : undefined
+                }
+                // Hit-tests only the stroke, so its title shows on hover over the open canvas.
+                className={cn("[pointer-events:stroke]", edgeClassName(edge.kind))}
               >
-                <AgentGraphNodeCard
-                  placed={placed}
-                  threadRef={threadRef}
-                  current={placed.node.key === currentKey}
-                  providers={providers}
-                />
-              </div>
+                <title>
+                  {edge.count === undefined || edge.count < 2
+                    ? m(EDGE_LABELS[edge.kind])
+                    : `${m(EDGE_LABELS[edge.kind])} ×${edge.count}`}
+                </title>
+              </path>
             ))}
-          </div>
+          </svg>
+          {layout.nodes.map((placed) => (
+            <div
+              key={placed.node.key}
+              className="pointer-events-auto absolute"
+              style={{
+                left: placed.x,
+                top: placed.y,
+                width: AGENT_GRAPH_NODE_WIDTH,
+                height: AGENT_GRAPH_NODE_HEIGHT,
+              }}
+            >
+              <AgentGraphNodeCard
+                placed={placed}
+                threadRef={threadRef}
+                current={placed.node.key === currentKey}
+                providers={providers}
+              />
+            </div>
+          ))}
         </div>
         {alone ? (
-          <p className="mt-4 max-w-xs text-xs text-muted-foreground">
+          <p className="pointer-events-none absolute bottom-4 left-4 max-w-xs text-xs text-muted-foreground">
             {gt`This thread has no subagents, forks or side chats yet. They appear here as agents start them.`}
           </p>
         ) : null}
       </div>
     </div>
   );
+}
+
+function useActivityLine(activity: AgentGraphActivity | null): string | null {
+  const gt = useGT();
+  if (activity === null) return null;
+  switch (activity.kind) {
+    case "command":
+      return gt`Running ${{ command: activity.subject }}`;
+    case "tool":
+      return gt`Using ${{ tool: activity.subject }}`;
+    case "file":
+      return gt`Editing ${{ file: activity.subject }}`;
+    case "subagent":
+      return gt`Started ${{ subagent: activity.subject }}`;
+    case "text":
+      return activity.text;
+  }
 }
 
 function AgentGraphNodeCard(props: {
@@ -294,6 +547,7 @@ function NodeCardFrame(props: {
   readonly icon: ReactNode;
   readonly title: string;
   readonly detail: string;
+  readonly activity?: string | null;
   readonly handlers: Record<string, unknown>;
 }) {
   return (
@@ -302,7 +556,7 @@ function NodeCardFrame(props: {
       aria-current={props.current ? "true" : undefined}
       aria-disabled={props.disabled || undefined}
       className={cn(
-        "flex size-full items-start gap-2 rounded-lg border bg-card px-2.5 py-2 text-left shadow-xs outline-none transition-colors",
+        "flex size-full cursor-pointer items-start gap-2 rounded-lg border bg-card px-2.5 py-2 text-left shadow-xs outline-none transition-colors",
         "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
         props.current
           ? "border-primary ring-1 ring-primary ring-inset"
@@ -320,6 +574,11 @@ function NodeCardFrame(props: {
         <span className="block truncate text-2xs leading-4 text-muted-foreground">
           {props.detail}
         </span>
+        {props.activity ? (
+          <span className="block truncate text-2xs leading-4 text-foreground/70">
+            {props.activity}
+          </span>
+        ) : null}
       </span>
     </button>
   );
@@ -338,7 +597,8 @@ function ThreadNodeCard(props: {
   const { thread } = props.node;
   const provider = props.providers?.find((entry) => entry.instanceId === thread.providerInstanceId);
   const needsInput = thread.pendingRuntimeRequest !== null;
-  const status = needsInput ? "waiting" : (thread.activityRunStatus ?? thread.status);
+  const status = needsInput ? "waiting" : agentGraphThreadStatus(thread, props.node.subagent);
+  const activity = useActivityLine(agentGraphNodeActivity(props.node));
   const statusLabel = needsInput ? gt`Needs input` : threadRelationshipStatusLabel(status, m);
   const childRef = scopeThreadRef(props.threadRef.environmentId, thread.id);
   const goTo = (ref: ScopedThreadRef) =>
@@ -366,6 +626,7 @@ function ThreadNodeCard(props: {
       }
       title={thread.title}
       detail={`${statusLabel} · ${thread.modelSelection.model}`}
+      activity={needsInput ? gt`Waiting for your answer` : activity}
       handlers={handlers}
     />
   );
@@ -381,11 +642,13 @@ function NativeNodeCard(props: {
   const { subagent } = props.node;
   const ownerRef = scopeThreadRef(props.threadRef.environmentId, subagent.threadId);
   const statusLabel = threadRelationshipStatusLabel(subagent.status, m);
+  const activity = useActivityLine(agentGraphNodeActivity(props.node));
   return (
     <NodeCardFrame
       icon={<ThreadRelationshipIcon driver={subagent.driver} status={subagent.status} />}
       title={subagent.title ?? gt`Subagent`}
       detail={subagent.model === null ? statusLabel : `${statusLabel} · ${subagent.model}`}
+      activity={activity}
       // A provider subagent has no thread of its own; its launcher's timeline shows its work.
       handlers={
         ownerRef.threadId === props.threadRef.threadId
@@ -414,6 +677,7 @@ function RemoteNodeCard(props: {
   const title = remoteChild?.title ?? subagent.title ?? gt`Subagent`;
   const opener = useLinkedThreadOpener(props.threadRef, remoteChild, title);
   const statusLabel = threadRelationshipStatusLabel(subagent.status, m);
+  const activity = useActivityLine(agentGraphNodeActivity(props.node));
   const label = remoteChild?.label ?? "";
   return (
     <NodeCardFrame
@@ -421,6 +685,7 @@ function RemoteNodeCard(props: {
       icon={<ThreadRelationshipIcon status={subagent.status} />}
       title={title}
       detail={gt`${{ status: statusLabel }} · on ${{ label }}`}
+      activity={activity}
       handlers={opener ? trigger(opener.open, { panel: opener.mode === "linked" }) : {}}
     />
   );

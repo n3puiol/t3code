@@ -4770,6 +4770,10 @@ export const OrchestrationV2ThreadFamilyLinkSubagent = Schema.Struct({
   title: Schema.NullOr(Schema.String),
   model: Schema.NullOr(Schema.String),
   status: OrchestrationV2Subagent.fields.status,
+  /** The thread that mirrors this subagent; its own status stays idle, so this record's status stands for it. */
+  childThreadId: Schema.optional(ThreadId),
+  /** A short line on what the subagent is doing, such as the command it runs. */
+  progress: Schema.optional(Schema.String),
   remoteChild: Schema.optional(
     Schema.Struct({
       environmentId: EnvironmentId,
@@ -4806,6 +4810,24 @@ export const OrchestrationV2ThreadFamilyLinkMessages = Schema.Struct({
 export type OrchestrationV2ThreadFamilyLinkMessages =
   typeof OrchestrationV2ThreadFamilyLinkMessages.Type;
 
+/** A thread's latest step, cut to one short line: a command, tool, edited file, thought or reply. */
+export const OrchestrationV2ThreadFamilyLinkActivity = Schema.Struct({
+  threadId: ThreadId,
+  type: Schema.Literals([
+    "command_execution",
+    "dynamic_tool",
+    "file_change",
+    "reasoning",
+    "assistant_message",
+    "subagent",
+  ]),
+  status: Schema.String,
+  text: Schema.String,
+  updatedAt: Schema.DateTimeUtc,
+});
+export type OrchestrationV2ThreadFamilyLinkActivity =
+  typeof OrchestrationV2ThreadFamilyLinkActivity.Type;
+
 /**
  * What `getThreadFamily`'s shells cannot show about a family, newest first: subagents without a
  * child thread here, context transfers touching an active member other than forks and subagent
@@ -4818,6 +4840,8 @@ export const OrchestrationV2ThreadFamilyLinks = Schema.Struct({
   transfers: Schema.Array(OrchestrationV2ThreadFamilyLinkTransfer),
   messages: Schema.Array(OrchestrationV2ThreadFamilyLinkMessages),
   outsideThreads: Schema.Array(Schema.Struct({ threadId: ThreadId, title: Schema.String })),
+  /** Absent from older servers. */
+  activities: Schema.optional(Schema.Array(OrchestrationV2ThreadFamilyLinkActivity)),
   truncated: Schema.Boolean,
 });
 export type OrchestrationV2ThreadFamilyLinks = typeof OrchestrationV2ThreadFamilyLinks.Type;
