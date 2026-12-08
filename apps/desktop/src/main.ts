@@ -98,11 +98,15 @@ const layerDesktopEnvironment = Layer.unwrap(
     );
     const platform = yield* HostProcess.Platform;
     const processArch = yield* HostProcess.Architecture;
+    const variant = metadata.isPackaged
+      ? yield* DesktopEnvironment.readPackagedVariant(metadata.appPath)
+      : null;
     return DesktopEnvironment.layer({
       dirname: __dirname,
       homeDirectory: NodeOS.homedir(),
       platform,
       processArch,
+      variant,
       ...metadata,
     });
   }),
